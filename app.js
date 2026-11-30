@@ -366,10 +366,25 @@ const THEME_CSS = {
 const HL_COLORS = { yellow: '#f5d142', green: '#7bd389', blue: '#6fb3f2', pink: '#f28bb8' };
 
 async function openBook(path) {
+  try { await openBookInner(path); }
+  catch (e) { showLoadError(path, e); }
+}
+function showLoadError(path, e) {
+  if (current !== path) return;
+  console.error(e);
+  const l = $('#loading'); l.classList.remove('hidden');
+  l.innerHTML = `<div style="text-align:center;max-width:420px;padding:16px">⚠️ No se pudo abrir el libro.<br><small class="muted">${esc(e && (e.message || e))}</small><br><br>
+    <button id="lRetry">Reintentar</button> <button id="lClear">Volver a descargarlo</button></div>`;
+  $('#lRetry').onclick = () => reopen(path);
+  $('#lClear').onclick = async () => { await db.del('books', path); await db.del('locations', path); reopen(path); };
+}
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+async function openBookInner(path) {
   current = path;
   show('#reader'); applyTheme(); $('#reader').classList.remove('chrome-off');
   $('#rtitle').textContent = info(path).title;
   $('#loading').classList.remove('hidden'); $('#loading').textContent = 'Cargando libro…';
+  $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
   $('#progress').disabled = true; $('#rPct').textContent = '';
   setSync(store.dirty ? 'pending' : 'ok');
 
@@ -379,7 +394,7 @@ async function openBook(path) {
     catch (e) { $('#loading').textContent = e.message + ' — ¿sin conexión?'; return; }
   }
   if (current !== path) return;
-  await store.pull(); // por si otro dispositivo avanzó
+  await withTimeout(store.pull(), 8000, 'sync').catch(() => {}); // por si otro dispositivo avanzó
 
   book = ePub(data);
   NAV = null; book.loaded.navigation.then(n => { NAV = n; });
@@ -388,7 +403,8 @@ async function openBook(path) {
   });
   // Fuentes web dentro del libro
   rendition.hooks.content.register(contents => {
-    Object.values(FONTS).forEach(f => f.url && contents.addStylesheet(f.url));
+    const f = FONTS[prefs.font];
+    if (f.url) { const l = contents.document.createElement('link'); l.rel = 'stylesheet'; l.href = f.url; contents.document.head.appendChild(l); }
   });
   applyReaderStyle();
 
@@ -396,7 +412,8 @@ async function openBook(path) {
   let ready = false;
   const me = rendition;
   rendition.on('relocated', loc => ready && me === rendition && onRelocated(loc));
-  await rendition.display(saved.cfi || undefined).catch(() => rendition.display());
+  await withTimeout(rendition.display(saved.cfi || undefined).catch(() => rendition.display()), 20000,
+    'El libro tarda demasiado en mostrarse');
   if (prefs.flow === 'scrolled' && saved.cfi) { // el modo scroll necesita un segundo salto tras maquetar
     await new Promise(r => setTimeout(r, 400)); await rendition.display(saved.cfi).catch(() => {});
   }
