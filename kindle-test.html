@@ -22,6 +22,15 @@ Token: <input id="t" type="password"><br>
 <ul id="res"></ul>
 <script>
 var res = document.getElementById('res');
+// Token desde el enlace (#t=...) o guardado de una vez anterior. El "#..." nunca se envía al servidor.
+(function () {
+  var t = '';
+  var m = /[#&]t=([^&]+)/.exec(location.hash || '');
+  if (m) { t = decodeURIComponent(m[1]); try { localStorage.setItem('kt_token', t); } catch (e) {} 
+           try { history.replaceState(null, '', location.pathname); } catch (e) { location.hash = ''; } }
+  if (!t) { try { t = localStorage.getItem('kt_token') || ''; } catch (e) {} }
+  if (t) { document.getElementById('t').value = t; setTimeout(probar, 300); }
+})();
 function linea(nombre, ok, extra) {
   var li = document.createElement('li');
   li.innerHTML = (ok ? '<span class="ok">SÍ</span> ' : '<span class="ko">NO</span> ') + nombre + (extra ? ' <small>(' + extra + ')</small>' : '');
