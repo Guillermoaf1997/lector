@@ -103,6 +103,13 @@
   .row > span:first-child { width:90px; font-size:.9rem; }
   .seg { display:flex; gap:6px; flex-wrap:wrap; }
   .seg button { padding:6px 10px; }
+  #rLeft { white-space:nowrap; }
+  @media (max-width:520px) { #rLeft { font-size:.72rem; } }
+  .res { padding:10px 0; border-bottom:1px solid var(--line); cursor:pointer; font-size:.9rem; line-height:1.4; }
+  .res mark { background:var(--accent); color:#fff; border-radius:3px; padding:0 2px; }
+  .def { padding:8px 0; border-bottom:1px solid var(--line); font-size:.92rem; line-height:1.45; }
+  .def b { color:var(--accent); margin-right:6px; }
+  .upl { padding:8px 0; border-bottom:1px solid var(--line); font-size:.9rem; display:flex; justify-content:space-between; gap:8px; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg);
     color:var(--bg); padding:8px 14px; border-radius:20px; font-size:.85rem; z-index:50; }
 </style>
@@ -130,7 +137,9 @@
     <h1>📚 Mi Biblioteca</h1>
     <button class="icon" id="btnStats" title="Estadísticas">📊</button>
     <button class="icon" id="btnTheme" title="Tema">🌓</button>
+    <button class="icon" id="btnUpload" title="Subir libros">＋</button>
     <button class="icon" id="btnRefresh" title="Actualizar">⟳</button>
+    <input type="file" id="upFile" accept=".epub,application/epub+zip" multiple hidden>
     <button class="icon" id="btnSettings" title="Ajustes">⚙</button>
   </header>
   <input id="search" type="search" placeholder="Buscar título, autor o carpeta…">
@@ -164,12 +173,14 @@
     <div id="rtitle"></div>
     <button class="icon" id="rBookmark" title="Marcador">🔖</button>
     <button class="icon" id="rNotes" title="Marcadores y subrayados">📑</button>
+    <button class="icon" id="rSearch" title="Buscar en el libro">🔍</button>
     <button class="icon" id="rToc" title="Índice">☰</button>
     <button class="icon" id="rSettings" title="Texto">Aa</button>
   </div>
   <div id="viewer"><div id="loading">Cargando libro…</div></div>
   <div id="rbottom">
     <span id="rPct">0%</span>
+    <span id="rLeft" title="Tiempo restante estimado"></span>
     <input id="progress" type="range" min="0" max="1000" value="0" disabled>
     <span id="rSync">☁</span>
   </div>

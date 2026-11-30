@@ -274,6 +274,60 @@ $('#sort').onchange = e => { prefs.sort = e.target.value; savePrefs(); render();
 $('#folder').onchange = e => { prefs.folder = e.target.value; savePrefs(); render(); };
 $('#btnView').onclick = () => { prefs.view = prefs.view === 'list' ? 'grid' : 'list'; savePrefs(); syncLibraryControls(); };
 $('#btnRefresh').onclick = () => openLibrary(true);
+$('#btnUpload').onclick = () => {
+  const folders = [...new Set(BOOKS.map(b => folderOf(b.path)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  openPanel(`<h3>＋ Subir libros</h3>
+    <p class="muted">Se suben a tu repositorio privado. Las portadas y fichas se generan solas en 1–3 minutos.</p>
+    <div class="row"><span>Carpeta</span><select id="upFolder"><option value="">(raíz)</option>
+      ${folders.map(f => `<option value="${esc(f)}" ${f === prefs.folder ? 'selected' : ''}>${esc(f)}</option>`).join('')}
+      <option value="__new">Nueva carpeta…</option></select></div>
+    <input id="upNewFolder" class="hidden" placeholder="Nombre de la carpeta (p. ej. Novela/Rusa)">
+    <div id="upDrop" style="border:2px dashed var(--muted);border-radius:12px;padding:28px;text-align:center;margin:12px 0;cursor:pointer">
+      Arrastra aquí tus EPUB<br><span class="muted">o toca para elegirlos</span></div>
+    <div id="upList"></div>`);
+  $('#upFolder').onchange = e => $('#upNewFolder').classList.toggle('hidden', e.target.value !== '__new');
+  const drop = $('#upDrop');
+  drop.onclick = () => $('#upFile').click();
+  drop.ondragover = e => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; };
+  drop.ondragleave = () => { drop.style.borderColor = 'var(--muted)'; };
+  drop.ondrop = e => { e.preventDefault(); drop.style.borderColor = 'var(--muted)'; uploadBooks([...e.dataTransfer.files]); };
+};
+$('#upFile').onchange = e => { uploadBooks([...e.target.files]); e.target.value = ''; };
+async function uploadBooks(files) {
+  files = files.filter(f => /\.epub$/i.test(f.name));
+  if (!files.length) { toast('Solo se pueden subir archivos .epub'); return; }
+  let folder = $('#upFolder')?.value || '';
+  if (folder === '__new') folder = ($('#upNewFolder').value || '').trim();
+  folder = folder.split('/').map(p => p.trim().replace(/[\\:*?"<>|]/g, '')).filter(Boolean).join('/');
+  const list = $('#upList');
+  const clean = n => n.replace(/[\\/:*?"<>|#%]/g, '').replace(/\s+/g, '_').replace(/_+/g, '_');
+  const existing = new Set(BOOKS.map(b => b.path));
+  let ok = 0;
+  for (const f of files) {
+    const path = (folder ? folder + '/' : '') + clean(f.name);
+    const row = document.createElement('div'); row.className = 'upl';
+    row.innerHTML = `<span>${esc(f.name)}</span><span class="st muted">…</span>`; list && list.appendChild(row);
+    const st = t => { const s = row.querySelector('.st'); if (s) s.textContent = t; };
+    if (existing.has(path)) { st('ya existe'); continue; }
+    if (f.size > 95 * 1024 * 1024) { st('demasiado grande (máx. ~95 MB)'); continue; }
+    try {
+      st('subiendo…');
+      const buf = await f.arrayBuffer(), bytes = new Uint8Array(buf);
+      let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      const r = await gh.req(`contents/${gh.encPath(path)}`, { method: 'PUT',
+        body: JSON.stringify({ message: `Añadir ${path}`, content: btoa(bin), branch: CFG.branch }) });
+      if (r.ok) { st('✓ subido'); ok++; existing.add(path); BOOKS.push({ path, size: f.size }); await db.set('books', path, buf); }
+      else if (r.status === 422) st('ya existe');
+      else if (r.status === 403) st('✕ el token no tiene permiso de escritura');
+      else st('✕ error ' + r.status);
+    } catch (e) { st('✕ ' + (navigator.onLine ? 'error' : 'sin conexión')); }
+  }
+  if (ok) {
+    await db.set('meta', 'list', { books: BOOKS, meta: LIBMETA });
+    toast(`${ok} libro${ok > 1 ? 's' : ''} subido${ok > 1 ? 's' : ''}. Portadas en unos minutos.`, 4000);
+    render();
+  }
+}
 $('#btnSettings').onclick = () => openSetup(true);
 $('#btnTheme').onclick = () => { prefs.theme = THEMES[(THEMES.indexOf(prefs.theme) + 1) % THEMES.length]; savePrefs(); applyTheme(); };
 $('#btnStats').onclick = openStats;
@@ -395,7 +449,7 @@ async function openBookInner(path) {
   $('#rtitle').textContent = info(path).title;
   $('#loading').classList.remove('hidden'); $('#loading').textContent = 'Cargando libro…';
   $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
-  $('#progress').disabled = true; $('#rPct').textContent = '';
+  $('#progress').disabled = true; $('#rPct').textContent = ''; $('#rLeft').textContent = ''; lastLoc = null;
   setSync(store.dirty ? 'pending' : 'ok');
 
   let data = await db.get('books', path);
@@ -454,11 +508,12 @@ async function openBookInner(path) {
   if (cachedLoc) book.locations.load(cachedLoc);
   else { $('#rPct').textContent = 'calculando…'; await book.locations.generate(1600); db.set('locations', path, book.locations.save()); }
   if (current !== path) return;
-  $('#progress').disabled = false; updatePct(rendition.currentLocation());
+  $('#progress').disabled = false; updatePct(rendition.currentLocation()); updateTimeLeft();
 }
 
 function onRelocated(loc) {
-  touchActivity(); countPage(); updatePct(loc); updateBookmarkBtn();
+  trackSpeed(loc);
+  touchActivity(); countPage(); updatePct(loc); updateBookmarkBtn(); updateTimeLeft(loc);
   const prev = store.get(current) || {};
   const pct = book.locations.length() ? book.locations.percentageFromCfi(loc.start.cfi) : (prev.pct || 0);
   const patch = { cfi: loc.start.cfi, pct: loc.atEnd ? 1 : pct, lastRead: Date.now() };
@@ -470,6 +525,40 @@ function updatePct(loc) {
   const p = book.locations.percentageFromCfi(loc.start.cfi);
   $('#rPct').textContent = Math.round(p * 100) + '%';
   $('#progress').value = Math.round(p * 1000);
+}
+/* Tiempo restante: velocidad = segundos por "posición" (~1600 caracteres), medida al pasar páginas */
+const speed = JSON.parse(localStorage.getItem('speed') || '{"secs":0,"locs":0}');
+let lastLoc = null;
+function trackSpeed(loc) {
+  if (!book.locations.length() || !loc?.start) return;
+  const n = book.locations.locationFromCfi(loc.start.cfi), now = Date.now();
+  if (lastLoc && lastLoc.path === current) {
+    const dl = n - lastLoc.n, dt = (now - lastLoc.t) / 1000;
+    // solo avances normales hacia delante (no saltos del índice ni pausas largas)
+    if (dl > 0 && dl <= 3 && dt >= 2 && dt <= 180) {
+      speed.secs += dt; speed.locs += dl;
+      if (speed.locs > 2000) { speed.secs /= 2; speed.locs /= 2; } // da más peso a lo reciente
+      localStorage.setItem('speed', JSON.stringify(speed));
+    }
+  }
+  lastLoc = { path: current, n, t: now };
+}
+const secsPerLoc = () => speed.locs >= 20 ? speed.secs / speed.locs : 64; // por defecto ≈ 250 palabras/min
+const fmtLeft = s => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+function updateTimeLeft(loc) {
+  const el = $('#rLeft'); loc = loc || rendition?.currentLocation();
+  if (!el || !book || !book.locations.length() || !loc?.start) { if (el) el.textContent = ''; return; }
+  const total = book.locations.length(), n = book.locations.locationFromCfi(loc.start.cfi);
+  let chEnd = total;
+  for (let i = loc.start.index + 1; i < book.spine.length; i++) {
+    const it = book.spine.get(i); if (!it || it.linear === false || it.linear === 'no') continue;
+    const l = book.locations.locationFromCfi(`epubcfi(${it.cfiBase}!/4)`);
+    if (l > n) { chEnd = l; break; }
+  }
+  const spl = secsPerLoc();
+  const ch = Math.max(0, chEnd - n) * spl, all = Math.max(0, total - n) * spl;
+  el.textContent = loc.atEnd ? 'Fin' : `⏱ ${fmtLeft(ch)} cap. · ${fmtLeft(all)} libro`;
+  el.title = `Estimado con tu velocidad${speed.locs >= 20 ? '' : ' (aún calibrando: lee un poco más)'}`;
 }
 $('#progress').onchange = e => rendition && rendition.display(book.locations.cfiFromPercentage(e.target.value / 1000));
 
@@ -493,7 +582,7 @@ function applyReaderStyle() {
 function closeBook() {
   hideHlBar(); closePanel(); stopTicking(); releaseWake(); store.push();
   if (book) book.destroy();
-  book = rendition = current = null;
+  book = rendition = current = null; lastSearch = { path: null, q: '', results: [] };
   $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
   openLibrary();
 }
@@ -530,6 +619,7 @@ function onKey(e) {
   if (['ArrowLeft', 'PageUp'].includes(e.key)) prev();
   if (e.key === 'Escape') { closePanel(); hideHlBar(); }
   if (e.key === 'b') toggleBookmark();
+  if (e.key === 'f' || e.key === '/') openSearch();
 }
 document.addEventListener('keyup', onKey);
 
@@ -581,7 +671,7 @@ function showHlBar(existing) {
   const sel = existing ? existing.color : null;
   bar.innerHTML = Object.entries(HL_COLORS).map(([k, c]) =>
     `<button class="dot${sel === k ? ' sel' : ''}" data-c="${k}" style="background:${c}" title="${k}"></button>`).join('') +
-    `<button class="icon" data-a="note" title="Nota">📝</button><button class="icon" data-a="copy" title="Copiar">📋</button>` +
+    `<button class="icon" data-a="note" title="Nota">📝</button><button class="icon" data-a="dict" title="Diccionario">📖</button><button class="icon" data-a="copy" title="Copiar">📋</button>` +
     (existing ? `<button class="icon" data-a="del" title="Borrar">🗑</button>` : '') + `<button class="icon" data-a="x">✕</button>`;
   bar.classList.remove('hidden');
   bar.onclick = async e => {
@@ -590,6 +680,7 @@ function showHlBar(existing) {
     if (a === 'note') { const h = existing || await saveHighlight('yellow'); if (h) editNote(h.id); }
     if (a === 'copy') { const t = existing ? existing.text : await selText(); navigator.clipboard?.writeText(t).then(() => toast('Copiado')); }
     if (a === 'del') deleteHighlight(existing.id);
+    if (a === 'dict') { const t = existing ? existing.text : await selText(); hideHlBar(); return lookup(t); }
     if (c || a) hideHlBar();
   };
 }
@@ -642,6 +733,65 @@ function editNote(id) {
   $('#noteCancel').onclick = closePanel;
 }
 
+/* ---------- Diccionario (Wikcionario en español + enlace a la RAE) ---------- */
+const dictCache = {};
+async function lookup(text) {
+  const word = (text || '').trim().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '').split(/\s+/).slice(0, 3).join(' ');
+  if (!word) return;
+  const lower = word.toLowerCase();
+  const links = `<div class="row"><a href="https://dle.rae.es/${encodeURIComponent(lower)}" target="_blank" rel="noopener">Ver en la RAE ↗</a>
+    <a href="https://es.wiktionary.org/wiki/${encodeURIComponent(lower)}" target="_blank" rel="noopener">Wikcionario ↗</a></div>`;
+  openPanel(`<h3>📖 ${esc(lower)}</h3><div id="dRes" class="muted">Buscando…</div>${links}`);
+  try {
+    let r = await wiktionary(lower);
+    if (!r.defs.length && word !== lower) r = await wiktionary(word);
+    if (!r.defs.length && r.lemma && r.lemma !== lower) { const r2 = await wiktionary(r.lemma); if (r2.defs.length) r = { ...r2, from: r.lemma }; }
+    if (!$('#dRes')) return;
+    $('#dRes').classList.remove('muted');
+    $('#dRes').innerHTML = r.defs.length
+      ? (r.from ? `<p class="muted">Forma de <b>${esc(r.from)}</b></p>` : '') + r.defs.slice(0, 12).map((d, i) => `<div class="def"><b>${i + 1}</b>${d.tag ? `<i class="muted">${esc(d.tag)}</i> ` : ''}${esc(d.text)}</div>`).join('')
+      : `<p class="muted">No he encontrado definición en el Wikcionario. Prueba en la RAE.</p>`;
+  } catch {
+    if ($('#dRes')) $('#dRes').textContent = navigator.onLine ? 'No se pudo consultar el diccionario. Prueba en la RAE.' : 'Sin conexión.';
+  }
+}
+async function wiktionary(word) {
+  if (dictCache[word]) return dictCache[word];
+  const url = `https://es.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(word)}&prop=text&format=json&formatversion=2&redirects=1&origin=*`;
+  const j = await (await fetch(url)).json();
+  const out = { defs: [], lemma: null };
+  if (!j.parse) return (dictCache[word] = out);
+  const doc = new DOMParser().parseFromString(j.parse.text, 'text/html');
+  // Quedarse con la sección "Español" (desde su h2 hasta el siguiente h2)
+  const all = [...doc.body.querySelectorAll('*')];
+  const h2s = all.filter(el => el.tagName === 'H2');
+  const esH = h2s.find(h => /espa[ñn]ol/i.test(h.textContent));
+  const startEl = esH ? (esH.closest('.mw-heading') || esH) : null;
+  const inSection = el => {
+    if (!startEl) return true;
+    if (!(startEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+    const next = h2s.find(h => h !== esH && (startEl.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const nextEl = next ? (next.closest('.mw-heading') || next) : null;
+    return !nextEl || (el.compareDocumentPosition(nextEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+  };
+  for (const dt of doc.querySelectorAll('dl > dt')) {
+    if (!inSection(dt)) continue;
+    const dd = dt.nextElementSibling; if (!dd || dd.tagName !== 'DD') continue;
+    dd.querySelectorAll('sup, .reference, style, script, dl, ul').forEach(n => n.remove());
+    const text = dd.textContent.replace(/\s+/g, ' ').trim();
+    if (!text || /^(Sinónimos?|Antónimos?|Relacionados?|Hiperónimos?|Hipónimos?|Uso|Ámbito|Derivad[oa]s?|Véase|Ejemplos?)\s*:/i.test(text)) continue;
+    const tag = dt.textContent.replace(/^\s*\d+\s*/, '').replace(/\s+/g, ' ').trim();
+    if (!out.lemma) { const m = text.match(/(?:forma (?:del?|flexiva)|plural de|femenino de|participio de|gerundio de|\b(?:persona|singular|plural)\b.*? de)\s+[«"]?([\p{L}]+)/iu); if (m) out.lemma = m[1].toLowerCase(); }
+    out.defs.push({ tag, text });
+  }
+  // Formas flexivas: Wikcionario las marca con enlaces al lema
+  if (!out.lemma) {
+    const fl = [...doc.querySelectorAll('.forma-flexiva a, .definicion-impropia a')].find(inSection);
+    if (fl) out.lemma = (fl.getAttribute('title') || fl.textContent).toLowerCase();
+  }
+  return (dictCache[word] = out);
+}
+
 /* ---------- Paneles ---------- */
 function openPanel(html) { $('#panelbox').innerHTML = html; $('#panel').classList.remove('hidden'); }
 function closePanel() { $('#panel').classList.add('hidden'); }
@@ -661,6 +811,67 @@ $('#rToc').onclick = async () => {
 };
 
 $('#rNotes').onclick = () => renderNotes('hl');
+
+/* ---------- Buscar dentro del libro ---------- */
+let lastSearch = { path: null, q: '', results: [] }, searchFlash = null;
+$('#rSearch').onclick = () => openSearch();
+function openSearch() {
+  if (!book) return;
+  const same = lastSearch.path === current;
+  openPanel(`<h3>🔍 Buscar en el libro</h3>
+    <form id="sForm" class="row" style="flex-wrap:nowrap"><input id="sQ" type="search" placeholder="Palabra o frase…" value="${same ? esc(lastSearch.q) : ''}" autocomplete="off">
+    <button class="primary">Buscar</button></form><div id="sInfo" class="muted"></div><div id="sRes"></div>`);
+  $('#sForm').onsubmit = e => { e.preventDefault(); runSearch($('#sQ').value.trim()); };
+  if (same && lastSearch.results.length) showResults(lastSearch.results, lastSearch.q); else setTimeout(() => $('#sQ').focus(), 50);
+}
+async function runSearch(q) {
+  if (q.length < 2) { $('#sInfo').textContent = 'Escribe al menos 2 letras.'; return; }
+  const myBook = book, results = [], MAX = 300;
+  $('#sRes').innerHTML = ''; $('#sInfo').textContent = 'Buscando…';
+  const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  for (const item of book.spine.spineItems) {
+    if (book !== myBook || results.length >= MAX) break;
+    try {
+      await item.load(book.load.bind(book));
+      // búsqueda sin distinguir mayúsculas ni tildes
+      const doc = item.document, nq = norm(q);
+      const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode()) && results.length < MAX) {
+        const txt = node.textContent, nt = norm(txt);
+        let pos = nt.indexOf(nq);
+        while (pos !== -1 && results.length < MAX) {
+          const range = doc.createRange(); range.setStart(node, pos); range.setEnd(node, pos + q.length);
+          const cfi = item.cfiFromRange(range);
+          const s = Math.max(0, pos - 50), e = Math.min(txt.length, pos + q.length + 70);
+          results.push({ cfi, before: (s ? '…' : '') + txt.slice(s, pos), hit: txt.slice(pos, pos + q.length), after: txt.slice(pos + q.length, e) + (e < txt.length ? '…' : ''),
+            chapter: chapterOf(item.href), pct: book.locations.length() ? book.locations.percentageFromCfi(cfi) : null });
+          pos = nt.indexOf(nq, pos + nq.length);
+        }
+      }
+      item.unload();
+    } catch (e) { console.warn('búsqueda', e); }
+    if (results.length) $('#sInfo').textContent = `Buscando… ${results.length} resultados`;
+  }
+  if (book !== myBook) return;
+  lastSearch = { path: current, q, results };
+  showResults(results, q);
+}
+function showResults(results, q) {
+  $('#sInfo').textContent = results.length ? `${results.length >= 300 ? 'Más de 300' : results.length} resultado${results.length > 1 ? 's' : ''}` : `Sin resultados para "${q}".`;
+  $('#sRes').innerHTML = results.map((r, i) => `<div class="res" data-i="${i}">${esc(r.before)}<mark>${esc(r.hit)}</mark>${esc(r.after)}
+    <div class="muted">${esc(r.chapter || '')}${r.pct != null ? ' · ' + Math.round(r.pct * 100) + '%' : ''}</div></div>`).join('');
+  $('#sRes').onclick = e => {
+    const el = e.target.closest('.res'); if (!el) return;
+    const r = lastSearch.results[el.dataset.i]; closePanel();
+    rendition.display(r.cfi).then(() => {
+      if (searchFlash) try { rendition.annotations.remove(searchFlash, 'highlight'); } catch {}
+      searchFlash = r.cfi;
+      try { rendition.annotations.add('highlight', r.cfi, {}, null, 'search-hit', { fill: '#ff7a00', 'fill-opacity': '0.5' }); } catch {}
+      setTimeout(() => { try { rendition.annotations.remove(r.cfi, 'highlight'); } catch {} }, 4000);
+    });
+  };
+}
 function renderNotes(tab) {
   const e = store.get(current) || {};
   const hls = [...(e.highlights || [])].sort((a, b) => (a.pct || 0) - (b.pct || 0));
