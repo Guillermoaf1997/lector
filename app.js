@@ -167,6 +167,7 @@ function show(id) { ['#setup', '#library', '#stats', '#reader'].forEach(s => $(s
 function openSetup(cancelable) {
   show('#setup');
   $('#cfgCancel').classList.toggle('hidden', !cancelable);
+  $('#pairBox').classList.toggle('hidden', !CFG);
   if (CFG) { $('#cfgOwner').value = CFG.owner; $('#cfgRepo').value = CFG.repo; $('#cfgBranch').value = CFG.branch; $('#cfgToken').value = CFG.token; }
 }
 $('#cfgSave').onclick = async () => {
@@ -178,6 +179,15 @@ $('#cfgSave').onclick = async () => {
   catch (e) { $('#cfgMsg').textContent = e.message; }
 };
 $('#cfgCancel').onclick = () => openLibrary();
+$('#pairSend').onclick = () => {
+  const code = KPair.clean($('#pairCode').value);
+  if (code.length !== 16) { $('#pairMsg').textContent = 'El código tiene 16 letras y números (sin contar los guiones).'; return; }
+  $('#pairMsg').textContent = 'Enviando…';
+  KPair.send(code, CFG.token, err => {
+    $('#pairMsg').textContent = err ? `No se pudo enviar: ${err}` : '✓ Enviado. En unos segundos el otro dispositivo lo recibirá.';
+    if (!err) $('#pairCode').value = '';
+  });
+};
 
 /* ---------- Biblioteca ---------- */
 let BOOKS = [], LIBMETA = {};

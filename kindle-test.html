@@ -19,7 +19,14 @@ Usuario: <input id="o" value="Guillermoaf1997"><br>
 Repo: <input id="r" value="mis-libros"><br>
 Token (revisa bien cada letra): <input id="t" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" style="font-family:monospace"><br>
 <button onclick="probar()">Probar</button>
+<button onclick="vincular()">Vincular con el móvil</button>
+<div id="vinc" style="display:none;border:2px solid #000;padding:12px;margin-top:12px">
+  <p>En el móvil o PC abre tu web, pulsa <b>⚙</b> y en <b>Vincular un Kindle</b> escribe este código:</p>
+  <p id="vcode" style="font-family:monospace;font-size:34px;font-weight:bold;letter-spacing:2px;text-align:center"></p>
+  <p id="vstat">Esperando…</p>
+</div>
 <ul id="res"></ul>
+<script src="kpair.js"></script>
 <script>
 var res = document.getElementById('res');
 // Token desde el enlace (#t=...) o guardado de una vez anterior. El "#..." nunca se envía al servidor.
@@ -31,6 +38,22 @@ var res = document.getElementById('res');
   if (!t) { try { t = localStorage.getItem('kt_token') || ''; } catch (e) {} }
   if (t) { document.getElementById('t').value = t; setTimeout(probar, 300); }
 })();
+function vincular() {
+  var code = KPair.newCode();
+  document.getElementById('vinc').style.display = 'block';
+  document.getElementById('vcode').innerHTML = KPair.pretty(code);
+  var st = document.getElementById('vstat');
+  KPair.wait(code, function (tok) {
+    document.getElementById('t').value = tok;
+    try { localStorage.setItem('kt_token', tok); } catch (e) {}
+    st.innerHTML = '<b>¡Token recibido!</b>';
+    document.getElementById('vinc').style.display = 'none';
+    probar();
+  }, function (s) {
+    st.innerHTML = s === 'waiting' ? 'Esperando al móvil… (no cierres esta página)' :
+      s === 'timeout' ? 'Tiempo agotado. Pulsa "Vincular con el móvil" otra vez.' : 'Problema de conexión con el servicio de vinculación (' + s + ')';
+  });
+}
 function linea(nombre, ok, extra) {
   var li = document.createElement('li');
   li.innerHTML = (ok ? '<span class="ok">SÍ</span> ' : '<span class="ko">NO</span> ') + nombre + (extra ? ' <small>(' + extra + ')</small>' : '');

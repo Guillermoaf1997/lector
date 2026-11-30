@@ -129,6 +129,13 @@
     <button id="cfgCancel">Cancelar</button>
   </div>
   <p id="cfgMsg" style="color:var(--accent)"></p>
+  <div id="pairBox" class="hidden" style="margin-top:28px;border-top:1px solid var(--line);padding-top:12px">
+    <h3>📲 Vincular un Kindle u otro dispositivo</h3>
+    <p class="muted">En el otro dispositivo abre la página de vinculación y pulsa "Vincular con el móvil". Escribe aquí el código que te muestre.</p>
+    <input id="pairCode" placeholder="XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" style="font-family:monospace;letter-spacing:1px">
+    <div class="row"><button class="primary" id="pairSend">Enviar acceso</button></div>
+    <p id="pairMsg" class="muted"></p>
+  </div>
 </section>
 
 <!-- BIBLIOTECA -->
@@ -190,6 +197,7 @@
 <div id="panel" class="hidden"><div id="panelbox"></div></div>
 <div id="toast" class="hidden"></div>
 
+<script src="kpair.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
