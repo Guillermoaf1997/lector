@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prueba Kindle</title>
+<style>
+  body { font-family: serif; font-size: 22px; margin: 20px; color: #000; background: #fff; }
+  .ok { font-weight: bold; } .ko { font-weight: bold; text-decoration: underline; }
+  input { font-size: 20px; width: 95%; padding: 6px; margin: 6px 0; }
+  button { font-size: 22px; padding: 10px 20px; margin-top: 10px; }
+  li { margin: 8px 0; }
+</style>
+</head>
+<body>
+<h2>Prueba del Kindle</h2>
+<p>Escribe tus datos y pulsa Probar.</p>
+Usuario: <input id="o" value="Guillermoaf1997"><br>
+Repo: <input id="r" value="mis-libros"><br>
+Token: <input id="t" type="password"><br>
+<button onclick="probar()">Probar</button>
+<ul id="res"></ul>
+<script>
+var res = document.getElementById('res');
+function linea(nombre, ok, extra) {
+  var li = document.createElement('li');
+  li.innerHTML = (ok ? '<span class="ok">SÍ</span> ' : '<span class="ko">NO</span> ') + nombre + (extra ? ' <small>(' + extra + ')</small>' : '');
+  res.appendChild(li);
+}
+function probar() {
+  res.innerHTML = '';
+  linea('JavaScript funciona', true);
+  linea('Navegador: ' + navigator.userAgent.substring(0, 90), true);
+  var ls = false; try { localStorage.setItem('x', '1'); ls = localStorage.getItem('x') === '1'; } catch (e) {}
+  linea('Guardar datos (localStorage)', ls);
+  linea('JSON', typeof JSON !== 'undefined');
+  var x; try { x = new XMLHttpRequest(); } catch (e) {}
+  if (!x) { linea('Conexión (XMLHttpRequest)', false); return; }
+  var o = document.getElementById('o').value, r = document.getElementById('r').value, t = document.getElementById('t').value;
+  var li = document.createElement('li'); li.innerHTML = 'Conectando con GitHub…'; res.appendChild(li);
+  try {
+    x.open('GET', 'https://api.github.com/repos/' + o + '/' + r + '/contents/library.json', true);
+    x.setRequestHeader('Authorization', 'token ' + t);
+    x.setRequestHeader('Accept', 'application/vnd.github.raw');
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      res.removeChild(li);
+      if (x.status === 200) {
+        var n = 0; try { var d = JSON.parse(x.responseText); for (var k in d.books) n++; } catch (e) {}
+        linea('Conexión con tu repo privado de GitHub', true, n + ' libros encontrados');
+        linea('<b>¡Tu Kindle vale! Podemos hacer la versión ligera.</b>', true);
+      } else {
+        linea('Conexión con GitHub', false, 'código ' + x.status + (x.status === 0 ? ': el Kindle no puede conectar (seguridad/HTTPS)' : x.status === 401 ? ': token incorrecto' : ''));
+      }
+    };
+    x.send();
+  } catch (e) { res.removeChild(li); linea('Conexión con GitHub', false, String(e)); }
+}
+</script>
+</body>
+</html>
