@@ -11,7 +11,7 @@
   .hide { display: none !important; }
   .bar { height: 54px; border-bottom: 2px solid #000; display: -webkit-box; -webkit-box-align: center; padding: 0 8px; overflow: hidden; }
   .bar .t { -webkit-box-flex: 1; font-size: 20px; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
-  .bar button { margin-left: 6px; padding: 6px 12px; }
+  .bar button { margin-left: 6px; padding: 6px 12px; min-width: 44px; }
   #bottom { border-top: 2px solid #000; border-bottom: 0; }
   #bottom .t { text-align: center; font-weight: normal; font-size: 18px; }
   .scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 14px; }
@@ -53,7 +53,7 @@
 
 <!-- BIBLIOTECA -->
 <div id="vLib" class="hide">
-  <div class="bar"><div class="t">Mi Biblioteca</div><button onclick="loadLibrary()">Actualizar</button><button onclick="showMenu()">⋯</button></div>
+  <div class="bar"><div class="t">Mi Biblioteca</div><button onclick="scrollBox('libList',-1)">▲</button><button onclick="scrollBox('libList',1)">▼</button><button onclick="loadLibrary()">⟳</button><button onclick="showMenu()">⋯</button></div>
   <div id="libList" class="scroll"></div>
 </div>
 
@@ -79,7 +79,7 @@
 
 <!-- ÍNDICE -->
 <div id="vToc" class="hide">
-  <div class="bar"><div class="t">Índice</div><button onclick="hideToc()">Cerrar</button></div>
+  <div class="bar"><div class="t">Índice</div><button onclick="scrollBox('tocList',-1)">▲</button><button onclick="scrollBox('tocList',1)">▼</button><button onclick="hideToc()">Cerrar</button></div>
   <div id="tocList" class="scroll toc"></div>
 </div>
 
@@ -194,6 +194,11 @@ function unlink() {
 }
 
 /* ---------- Biblioteca ---------- */
+/* El Kindle no deja deslizar dentro de una zona: se pasa de "página" con ▲ ▼ */
+function scrollBox(id, dir) {
+  var e = $(id), step = e.clientHeight - 50;
+  e.scrollTop = Math.max(0, e.scrollTop + dir * step);
+}
 function showLib() { show('vLib'); renderLib(); }
 function showMenu() { $('fsv').innerHTML = FS + ' px'; $('syncSt').innerHTML = DIRTY ? 'pendiente' : 'al día'; show('vMenu'); }
 function syncNow() { $('syncSt').innerHTML = 'sincronizando…'; push(function (ok) { pull(function () { $('syncSt').innerHTML = ok ? 'al día ✓' : 'sin conexión'; }); }); }
@@ -393,13 +398,17 @@ function fontStep(d) {
 }
 function showToc() {
   if (!B) return;
-  var h = '';
+  var h = '', curToc = -1;
   for (var j = 0; j < B.toc.length; j++) {
     var t = B.toc[j]; if (chPos(t.i) < 0 && t.i !== 0) {}
-    h += '<a href="#" onclick="tocGo(' + t.i + ');return false" style="padding-left:' + (t.d * 18) + 'px">' + esc(t.t) + '</a>';
+    var cur = B.cur != null && t.i <= B.cur && (j + 1 >= B.toc.length || B.toc[j + 1].i > B.cur);
+    h += '<a href="#" id="toc' + j + '" onclick="tocGo(' + t.i + ');return false" style="padding-left:' + (t.d * 18) + 'px' + (cur ? ';font-weight:bold' : '') + '">' + (cur ? '▸ ' : '') + esc(t.t) + '</a>';
+    if (cur) curToc = j;
   }
   $('tocList').innerHTML = h || '<p class="msg">Este libro no tiene índice.</p>';
   show('vToc');
+  var list = $('tocList'); list.scrollTop = 0;
+  if (curToc > 0) { var el = $('toc' + curToc); if (el) list.scrollTop = Math.max(0, el.offsetTop - list.offsetTop - 60); }
 }
 function hideToc() { show('vRead'); }
 function tocGo(i) { show('vRead'); goChapter(i, 0); }
