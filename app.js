@@ -13,6 +13,16 @@ const prefs = Object.assign({
   theme: 'light', fontSize: 100, font: 'georgia', lineHeight: 1.6, margin: 2, justify: true,
   flow: 'paginated', wakeLock: true, filter: 'reading', sort: 'recent', folder: '', view: 'grid',
 }, JSON.parse(localStorage.getItem('prefs') || '{}'));
+// Ajustes antiguos o inválidos (p. ej. de la v1) -> valores por defecto
+{
+  const ok = { font: ['georgia', 'literata', 'sans', 'dyslexic'], theme: ['light', 'sepia', 'dark', 'night'],
+    flow: ['paginated', 'scrolled'], filter: ['reading', 'all', 'unread', 'done'], sort: ['recent', 'title', 'author', 'progress'], view: ['grid', 'list'] };
+  const def = { font: 'georgia', theme: 'light', flow: 'paginated', filter: 'reading', sort: 'recent', view: 'grid' };
+  if (prefs.font === 'serif') prefs.font = 'georgia';
+  for (const k in ok) if (!ok[k].includes(prefs[k])) prefs[k] = def[k];
+  for (const [k, lo, hi, d] of [['fontSize', 60, 220, 100], ['lineHeight', 1, 3, 1.6], ['margin', 0, 20, 2]])
+    if (!(typeof prefs[k] === 'number' && prefs[k] >= lo && prefs[k] <= hi)) prefs[k] = d;
+}
 const savePrefs = () => localStorage.setItem('prefs', JSON.stringify(prefs));
 const DEVICE = localStorage.getItem('device') || (() => {
   const id = Math.random().toString(36).slice(2, 10); localStorage.setItem('device', id); return id;
