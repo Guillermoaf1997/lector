@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mi Biblioteca</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#1d1b18">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+<style>
+  :root { --bg:#f6f1e7; --fg:#2b2620; --muted:#8a8073; --card:#fffaf0; --accent:#a0522d; }
+  body.dark { --bg:#1d1b18; --fg:#e8e1d4; --muted:#8f877b; --card:#2a2723; --accent:#d9905f; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--muted);
+    border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  input, select { font:inherit; padding:10px; border-radius:8px; border:1px solid var(--muted);
+    background:var(--card); color:var(--fg); width:100%; }
+  .hidden { display:none !important; }
+  header { display:flex; align-items:center; gap:8px; padding:12px 16px;
+    padding-top:calc(12px + env(safe-area-inset-top)); }
+  header h1 { font-size:1.2rem; margin:0; flex:1; }
+  .view { min-height:100%; }
+
+  /* Ajustes */
+  #setup { max-width:480px; margin:0 auto; padding:24px 16px; }
+  #setup label { display:block; margin:14px 0 4px; font-size:.9rem; color:var(--muted); }
+  #setup p { font-size:.9rem; line-height:1.4; }
+
+  /* Biblioteca */
+  #search { margin:0 16px 12px; width:calc(100% - 32px); }
+  #tabs { display:flex; gap:8px; padding:0 16px 12px; }
+  #tabs button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr));
+    gap:16px; padding:0 16px 32px; }
+  .book { cursor:pointer; }
+  .cover { aspect-ratio:2/3; border-radius:6px; background:var(--card); overflow:hidden;
+    display:flex; align-items:center; justify-content:center; text-align:center;
+    padding:8px; font-size:.85rem; color:var(--muted); box-shadow:0 2px 6px rgba(0,0,0,.15);
+    position:relative; }
+  .cover img { width:100%; height:100%; object-fit:cover; position:absolute; inset:0; }
+  .bar { height:4px; background:var(--card); border-radius:2px; margin-top:6px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .btitle { font-size:.85rem; margin-top:4px; line-height:1.2; max-height:2.4em; overflow:hidden; }
+  .bmeta { font-size:.75rem; color:var(--muted); }
+  #status { padding:0 16px; color:var(--muted); font-size:.9rem; }
+
+  /* Lector */
+  #reader { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--bg); }
+  #rtop, #rbottom { display:flex; align-items:center; gap:8px; padding:8px 12px;
+    transition:opacity .2s; }
+  #rtop { padding-top:calc(8px + env(safe-area-inset-top)); }
+  #rbottom { padding-bottom:calc(8px + env(safe-area-inset-bottom)); font-size:.8rem; color:var(--muted); }
+  #rtitle { flex:1; font-size:.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #viewer { flex:1; position:relative; }
+  #viewer .zone { position:absolute; top:0; bottom:0; z-index:5; }
+  #zprev { left:0; width:25%; } #znext { right:0; width:25%; } #zmid { left:25%; width:50%; }
+  #reader.chrome-off #rtop, #reader.chrome-off #rbottom { opacity:0; pointer-events:none; }
+  #progress { flex:1; accent-color:var(--accent); }
+  #panel { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:20; display:flex; }
+  #panelbox { background:var(--bg); width:min(360px,90%); height:100%; overflow:auto; padding:16px;
+    padding-top:calc(16px + env(safe-area-inset-top)); }
+  #toc a { display:block; padding:8px 0; color:var(--fg); text-decoration:none;
+    border-bottom:1px solid var(--card); }
+  .row { display:flex; gap:8px; align-items:center; margin:12px 0; }
+  #loading { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    color:var(--muted); z-index:4; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg);
+    color:var(--bg); padding:8px 14px; border-radius:20px; font-size:.85rem; z-index:50; }
+</style>
+</head>
+<body>
+
+<!-- AJUSTES -->
+<section id="setup" class="view hidden">
+  <h1>📚 Configurar biblioteca</h1>
+  <p>Tus libros están en un repositorio <b>privado</b> de GitHub. Esta configuración se guarda solo en este dispositivo.</p>
+  <label>Usuario de GitHub</label><input id="cfgOwner" placeholder="tu-usuario" autocapitalize="off">
+  <label>Repositorio privado de libros</label><input id="cfgRepo" placeholder="mis-libros" autocapitalize="off">
+  <label>Rama</label><input id="cfgBranch" value="main" autocapitalize="off">
+  <label>Token de acceso (fine-grained)</label><input id="cfgToken" type="password" placeholder="github_pat_..." autocapitalize="off">
+  <div class="row" style="margin-top:20px">
+    <button class="primary" id="cfgSave">Guardar y entrar</button>
+    <button id="cfgCancel">Cancelar</button>
+  </div>
+  <p id="cfgMsg" style="color:var(--accent)"></p>
+</section>
+
+<!-- BIBLIOTECA -->
+<section id="library" class="view hidden">
+  <header>
+    <h1>📚 Mi Biblioteca</h1>
+    <button id="btnTheme" title="Tema">🌓</button>
+    <button id="btnRefresh" title="Actualizar">⟳</button>
+    <button id="btnSettings" title="Ajustes">⚙</button>
+  </header>
+  <input id="search" type="search" placeholder="Buscar título o carpeta…">
+  <div id="tabs">
+    <button data-f="reading" class="on">Leyendo</button>
+    <button data-f="all">Todos</button>
+    <button data-f="done">Terminados</button>
+  </div>
+  <div id="status"></div>
+  <div id="grid"></div>
+</section>
+
+<!-- LECTOR -->
+<section id="reader" class="hidden">
+  <div id="rtop">
+    <button id="rBack">←</button>
+    <div id="rtitle"></div>
+    <button id="rToc">☰</button>
+    <button id="rSettings">Aa</button>
+  </div>
+  <div id="viewer">
+    <div id="loading">Cargando libro…</div>
+    <div class="zone" id="zprev"></div><div class="zone" id="zmid"></div><div class="zone" id="znext"></div>
+  </div>
+  <div id="rbottom">
+    <span id="rPct">0%</span>
+    <input id="progress" type="range" min="0" max="1000" value="0" disabled>
+    <span id="rSync">☁</span>
+  </div>
+</section>
+
+<div id="panel" class="hidden"><div id="panelbox"></div></div>
+<div id="toast" class="hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
