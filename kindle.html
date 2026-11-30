@@ -54,6 +54,9 @@
 <!-- BIBLIOTECA -->
 <div id="vLib" class="hide">
   <div class="bar"><div class="t">Mi Biblioteca</div><button onclick="scrollBox('libList',-1)">▲</button><button onclick="scrollBox('libList',1)">▼</button><button onclick="loadLibrary()">⟳</button><button onclick="showMenu()">⋯</button></div>
+  <div id="favTip" class="hide" style="border:2px solid #000;margin:8px;padding:8px;font-size:18px">
+    📌 <b>Guarda esta página en Favoritos</b> (menú ⋮ del navegador → Añadir marcador o Favoritos). Abriéndola desde ahí no tendrás que volver a vincular aunque cierres el navegador.
+    <button onclick="favDone()">Hecho</button></div>
   <div id="libList" class="scroll"></div>
 </div>
 
@@ -88,7 +91,22 @@
 /* Lector ligero para el navegador del Kindle (JavaScript ES5, sin librerías). */
 var CFG = { owner: 'Guillermoaf1997', repo: 'mis-libros', branch: 'main' };
 try { var sc = JSON.parse(localStorage.getItem('k_cfg') || 'null'); if (sc) CFG = sc; } catch (e) {}
+/* El navegador del Kindle puede borrar los datos al cerrarse: el token se guarda en 3 sitios
+   (almacenamiento local, cookie y la propia dirección -> se puede guardar en Favoritos). */
+function getCookie(n) { var m = document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : ''; }
+function hashTok() { var m = /[#&]k=([^&]+)/.exec(location.hash || ''); return m ? decodeURIComponent(m[1]) : ''; }
 var TOKEN = ''; try { TOKEN = localStorage.getItem('kt_token') || ''; } catch (e) {}
+if (!TOKEN) TOKEN = getCookie('kt_token') || hashTok();
+function rememberTok(t) {
+  try { localStorage.setItem('kt_token', t); } catch (e) {}
+  try { document.cookie = 'kt_token=' + encodeURIComponent(t) + '; expires=' + new Date(new Date().getTime() + 3650 * 864e5).toUTCString() + '; path=' + location.pathname.replace(/[^\/]*$/, ''); } catch (e) {}
+  if (hashTok() !== t) location.hash = 'k=' + encodeURIComponent(t);
+}
+function forgetTok() {
+  try { localStorage.removeItem('kt_token'); } catch (e) {}
+  document.cookie = 'kt_token=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + location.pathname.replace(/[^\/]*$/, '');
+  location.hash = '';
+}
 var FS = 22; try { FS = parseInt(localStorage.getItem('k_fs'), 10) || 22; } catch (e) {}
 var LIB = {}, P = {}, DIRTY = false, stopPair = null;
 try { P = JSON.parse(localStorage.getItem('k_progress') || '{}'); DIRTY = localStorage.getItem('k_dirty') === '1'; } catch (e) {}
@@ -104,7 +122,8 @@ function show(id) {
 }
 function sizeScrolls() {
   var h = window.innerHeight, els = document.querySelectorAll('.scroll');
-  for (var i = 0; i < els.length; i++) els[i].style.height = (els[i].id === 'vSetup' ? h - 20 : h - 76) + 'px';
+  var tip = $('favTip'), extra = tip && tip.className !== 'hide' && $('vLib').className.indexOf('hide') < 0 ? tip.offsetHeight + 20 : 0;
+  for (var i = 0; i < els.length; i++) els[i].style.height = (els[i].id === 'vSetup' ? h - 20 : h - 76 - (els[i].id === 'libList' ? extra : 0)) + 'px';
 }
 function saveLocal() { try { localStorage.setItem('k_progress', JSON.stringify(P)); localStorage.setItem('k_dirty', DIRTY ? '1' : '0'); } catch (e) {} }
 function today() { var d = new Date(), m = d.getMonth() + 1, dd = d.getDate(); return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd; }
@@ -181,16 +200,15 @@ function saveTok(t) {
   TOKEN = t; $('setupMsg').innerHTML = 'Comprobando…';
   rawFile('library.json', function (st) {
     if (st === 200) {
-      try { localStorage.setItem('kt_token', t); } catch (e) {}
+      rememberTok(t);
       if (stopPair) { stopPair(); stopPair = null; }
-      loadLibrary();
+      loadLibrary(true);
     } else $('setupMsg').innerHTML = st === 401 ? 'Token incorrecto.' : st === 404 ? 'No encuentro el repositorio.' : 'Error de conexión (' + st + ').';
   });
 }
 function unlink() {
   if (!confirm('¿Desvincular este Kindle? Tendrás que volver a vincularlo.')) return;
-  try { localStorage.removeItem('kt_token'); } catch (e) {}
-  TOKEN = ''; show('vSetup'); startPair();
+  forgetTok(); TOKEN = ''; show('vSetup'); startPair();
 }
 
 /* ---------- Biblioteca ---------- */
@@ -199,11 +217,18 @@ function scrollBox(id, dir) {
   var e = $(id), step = e.clientHeight - 50;
   e.scrollTop = Math.max(0, e.scrollTop + dir * step);
 }
+function favDone() {
+  $('favTip').className = 'hide';
+  document.cookie = 'kt_fav=1; expires=' + new Date(new Date().getTime() + 3650 * 864e5).toUTCString() + '; path=/';
+  sizeScrolls();
+}
 function showLib() { show('vLib'); renderLib(); }
 function showMenu() { $('fsv').innerHTML = FS + ' px'; $('syncSt').innerHTML = DIRTY ? 'pendiente' : 'al día'; show('vMenu'); }
 function syncNow() { $('syncSt').innerHTML = 'sincronizando…'; push(function (ok) { pull(function () { $('syncSt').innerHTML = ok ? 'al día ✓' : 'sin conexión'; }); }); }
-function loadLibrary() {
+function loadLibrary(justPaired) {
   show('vLib');
+  if (TOKEN && hashTok() !== TOKEN) rememberTok(TOKEN); // asegurar que la dirección lleva la clave
+  $('favTip').className = justPaired || !getCookie('kt_fav') ? 'msg' : 'hide';
   $('libList').innerHTML = '<p class="msg">Cargando…</p>';
   try { LIB = JSON.parse(localStorage.getItem('k_lib') || '{}'); } catch (e) { LIB = {}; }
   rawFile('library.json', function (st, txt) {
@@ -375,8 +400,8 @@ function afterMove() {
   setEntry(B.path, patch);
   countTime();
   // subir el progreso cada 10 páginas o tras 1 minuto sin pasar página
-  if (++pagesSinceSync >= 10) { pagesSinceSync = 0; push(); }
-  clearTimeout(syncTimer); syncTimer = setTimeout(function () { pagesSinceSync = 0; push(); }, 60000);
+  if (++pagesSinceSync >= 4) { pagesSinceSync = 0; push(); }
+  clearTimeout(syncTimer); syncTimer = setTimeout(function () { pagesSinceSync = 0; push(); }, 30000);
 }
 function countTime() {
   var now = new Date().getTime(), dt = (now - lastTurn) / 1000;
