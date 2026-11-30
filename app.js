@@ -1,20 +1,24 @@
-/* Lector EPUB personal — libros y progreso en un repo privado de GitHub */
+/* Lector EPUB personal v2 — libros, progreso, marcadores, subrayados y estadísticas en un repo privado de GitHub */
 'use strict';
 
 const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const PROGRESS_FILE = 'progress.json';
+const LIBRARY_FILE = 'library.json';
+const DONE = 0.995;
 
-/* ---------- Configuración local ---------- */
-const cfg = {
-  load() { try { return JSON.parse(localStorage.getItem('cfg')) || null; } catch { return null; } },
-  save(c) { localStorage.setItem('cfg', JSON.stringify(c)); },
-};
-let CFG = cfg.load();
-const prefs = Object.assign({ theme: 'light', fontSize: 100, font: 'serif', filter: 'reading' },
-  JSON.parse(localStorage.getItem('prefs') || '{}'));
+/* ---------- Configuración y preferencias locales ---------- */
+let CFG = (() => { try { return JSON.parse(localStorage.getItem('cfg')); } catch { return null; } })();
+const prefs = Object.assign({
+  theme: 'light', fontSize: 100, font: 'georgia', lineHeight: 1.6, margin: 2, justify: true,
+  flow: 'paginated', wakeLock: true, filter: 'reading', sort: 'recent', folder: '', view: 'grid',
+}, JSON.parse(localStorage.getItem('prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('prefs', JSON.stringify(prefs));
+const DEVICE = localStorage.getItem('device') || (() => {
+  const id = Math.random().toString(36).slice(2, 10); localStorage.setItem('device', id); return id;
+})();
 
-/* ---------- IndexedDB (caché de libros, portadas y posiciones) ---------- */
+/* ---------- IndexedDB: libros, portadas y posiciones en caché ---------- */
 const db = (() => {
   let p;
   const open = () => p || (p = new Promise((res, rej) => {
@@ -39,89 +43,87 @@ const db = (() => {
 /* ---------- API de GitHub ---------- */
 const gh = {
   url: p => `https://api.github.com/repos/${CFG.owner}/${CFG.repo}/${p}`,
-  async req(p, opts = {}) {
-    const r = await fetch(this.url(p), {
-      ...opts,
+  encPath: p => p.split('/').map(encodeURIComponent).join('/'),
+  req(p, opts = {}) {
+    return fetch(this.url(p), {
+      ...opts, cache: 'no-store',
       headers: { Authorization: `Bearer ${CFG.token}`, Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28', ...(opts.headers || {}) },
-      cache: 'no-store',
     });
-    return r;
   },
   async listEpubs() {
     const r = await this.req(`git/trees/${encodeURIComponent(CFG.branch)}?recursive=1`);
     if (!r.ok) throw new Error(r.status === 404 ? 'Repo o rama no encontrados (revisa usuario, repo y permisos del token)' :
       r.status === 401 ? 'Token no válido o caducado' : `Error GitHub ${r.status}`);
     const j = await r.json();
-    return j.tree.filter(f => f.type === 'blob' && /\.epub$/i.test(f.path))
-      .map(f => ({ path: f.path, sha: f.sha, size: f.size }));
+    return j.tree.filter(f => f.type === 'blob' && /\.epub$/i.test(f.path)).map(f => ({ path: f.path, size: f.size }));
   },
-  async download(path) {
-    const enc = path.split('/').map(encodeURIComponent).join('/');
-    const r = await this.req(`contents/${enc}?ref=${encodeURIComponent(CFG.branch)}`,
+  async raw(path) {
+    const r = await this.req(`contents/${this.encPath(path)}?ref=${encodeURIComponent(CFG.branch)}`,
       { headers: { Accept: 'application/vnd.github.raw' } });
-    if (!r.ok) throw new Error(`No se pudo descargar (${r.status})`);
-    return r.arrayBuffer();
+    if (!r.ok) { const e = new Error(`No se pudo descargar (${r.status})`); e.status = r.status; throw e; }
+    return r;
   },
-  async getProgress() {
-    const r = await this.req(`contents/${PROGRESS_FILE}?ref=${encodeURIComponent(CFG.branch)}`);
-    if (r.status === 404) return { data: {}, sha: null };
-    if (!r.ok) throw new Error(`progreso ${r.status}`);
+  async getJSON(path) {
+    const r = await this.req(`contents/${path}?ref=${encodeURIComponent(CFG.branch)}`);
+    if (r.status === 404) return { data: null, sha: null };
+    if (!r.ok) throw new Error(`${path} ${r.status}`);
     const j = await r.json();
-    const txt = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g, '')), c => c.charCodeAt(0)));
+    let txt;
+    if (j.content) txt = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g, '')), c => c.charCodeAt(0)));
+    else txt = await (await this.raw(path)).text(); // archivos > 1 MB
     return { data: JSON.parse(txt || '{}'), sha: j.sha };
   },
-  async putProgress(data, sha) {
-    const bytes = new TextEncoder().encode(JSON.stringify(data, null, 1));
-    let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
-    return this.req(`contents/${PROGRESS_FILE}`, {
+  putJSON(path, data, sha, message) {
+    const bytes = new TextEncoder().encode(JSON.stringify(data));
+    let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return this.req(`contents/${path}`, {
       method: 'PUT',
-      body: JSON.stringify({ message: 'Progreso de lectura', content: btoa(bin), branch: CFG.branch, ...(sha ? { sha } : {}) }),
+      body: JSON.stringify({ message, content: btoa(bin), branch: CFG.branch, ...(sha ? { sha } : {}) }),
     });
   },
 };
 
-/* ---------- Progreso: local + sincronizado ---------- */
-const progress = {
+/* ---------- Datos sincronizados (progress.json) ----------
+   Claves: ruta del libro -> { cfi, pct, title, author, finishedAt, bookmarks[], highlights[], updated }
+           "_stats_<dispositivo>" -> { days: {fecha: segundos}, pages: {fecha: n}, updated }
+   Al fusionar gana la entrada con "updated" más reciente; las estadísticas van por dispositivo para no pisarse. */
+const store = {
   local: JSON.parse(localStorage.getItem('progress') || '{}'),
-  remoteSha: null,
-  dirty: false,
+  dirty: localStorage.getItem('dirty') === '1',
   timer: null,
-  saveLocal() { localStorage.setItem('progress', JSON.stringify(this.local)); },
-  get(path) { return this.local[path]; },
-  set(path, entry) {
-    this.local[path] = { ...(this.local[path] || {}), ...entry, updated: Date.now() };
-    this.saveLocal(); this.dirty = true; setSync('pending');
-    clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 20000);
+  persist() { localStorage.setItem('progress', JSON.stringify(this.local)); localStorage.setItem('dirty', this.dirty ? '1' : '0'); },
+  get(k) { return this.local[k]; },
+  set(k, patch) {
+    this.local[k] = { ...(this.local[k] || {}), ...patch, updated: Date.now() };
+    this.dirty = true; this.persist(); setSync('pending');
+    if (!this.timer) this.timer = setTimeout(() => this.push(), 30000);
   },
   merge(remote) {
-    let changed = false;
-    for (const [k, v] of Object.entries(remote)) {
+    for (const [k, v] of Object.entries(remote || {})) {
       const l = this.local[k];
-      if (!l || (v.updated || 0) > (l.updated || 0)) { this.local[k] = v; changed = true; }
+      if (!l || (v.updated || 0) > (l.updated || 0)) this.local[k] = v;
     }
-    this.saveLocal(); return changed;
+    this.persist();
   },
   async pull() {
     try {
-      const { data, sha } = await gh.getProgress();
-      this.remoteSha = sha; this.merge(data);
-      // ¿tenemos cosas locales más nuevas que el remoto?
-      if (Object.entries(this.local).some(([k, v]) => !data[k] || (v.updated || 0) > (data[k].updated || 0))) this.dirty = true;
-      setSync(this.dirty ? 'pending' : 'ok');
-      return true;
-    } catch (e) { setSync('off'); return false; }
+      const { data } = await gh.getJSON(PROGRESS_FILE);
+      this.merge(data);
+      if (Object.entries(this.local).some(([k, v]) => !data?.[k] || (v.updated || 0) > (data[k].updated || 0))) this.dirty = true;
+      this.persist(); setSync(this.dirty ? 'pending' : 'ok');
+      if (this.dirty) this.push();
+    } catch { setSync('off'); }
   },
   async push(retry = true) {
-    clearTimeout(this.timer);
-    if (!this.dirty || !navigator.onLine) return;
+    clearTimeout(this.timer); this.timer = null;
+    if (!this.dirty || !navigator.onLine || !CFG) return;
     setSync('syncing');
     try {
-      // Traer lo último para no pisar avances de otro dispositivo
-      const { data, sha } = await gh.getProgress();
+      const { data, sha } = await gh.getJSON(PROGRESS_FILE); // lo último, para no pisar a otro dispositivo
       this.merge(data);
-      const r = await gh.putProgress(this.local, sha);
-      if (r.ok) { this.remoteSha = (await r.json()).content.sha; this.dirty = false; setSync('ok'); }
+      const r = await gh.putJSON(PROGRESS_FILE, this.local, sha, 'Progreso de lectura');
+      if (r.ok) { this.dirty = false; this.persist(); setSync('ok'); }
       else if ((r.status === 409 || r.status === 422) && retry) return this.push(false);
       else { setSync('off'); if (r.status === 403) toast('El token no tiene permiso de escritura (Contents: Read and write)'); }
     } catch { setSync('off'); }
@@ -132,23 +134,26 @@ function setSync(s) {
   el.textContent = { ok: '☁✓', pending: '☁…', syncing: '☁⟳', off: '☁✕' }[s];
   el.title = { ok: 'Sincronizado', pending: 'Pendiente de sincronizar', syncing: 'Sincronizando', off: 'Sin conexión con GitHub' }[s];
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) progress.push(); });
-window.addEventListener('pagehide', () => progress.push());
-window.addEventListener('online', () => progress.push());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) store.push(); else if (rendition) requestWake();
+});
+window.addEventListener('pagehide', () => store.push());
+window.addEventListener('online', () => store.push());
 
 /* ---------- Utilidades ---------- */
 function toast(msg, ms = 2500) {
   const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), ms);
 }
-const nameOf = path => path.split('/').pop().replace(/\.epub$/i, '').replace(/[_]+/g, ' ');
-const folderOf = path => path.includes('/') ? path.split('/').slice(0, -1).join(' / ') : '';
-function applyTheme() { document.body.classList.toggle('dark', prefs.theme === 'dark'); }
-function show(id) {
-  ['#setup', '#library', '#reader'].forEach(s => $(s).classList.toggle('hidden', s !== id));
-}
+const fileName = path => path.split('/').pop().replace(/\.epub$/i, '').replace(/_+/g, ' ');
+const folderOf = path => path.includes('/') ? path.split('/').slice(0, -1).join('/') : '';
+const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fmtMin = s => { const m = Math.round(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const THEMES = ['light', 'sepia', 'dark', 'night'];
+function applyTheme() { document.body.classList.remove(...THEMES); document.body.classList.add(prefs.theme); }
+function show(id) { ['#setup', '#library', '#stats', '#reader'].forEach(s => $(s).classList.toggle('hidden', s !== id)); }
 
-/* ---------- Ajustes ---------- */
+/* ---------- Ajustes de conexión ---------- */
 function openSetup(cancelable) {
   show('#setup');
   $('#cfgCancel').classList.toggle('hidden', !cancelable);
@@ -159,114 +164,279 @@ $('#cfgSave').onclick = async () => {
     branch: $('#cfgBranch').value.trim() || 'main', token: $('#cfgToken').value.trim() };
   if (!c.owner || !c.repo || !c.token) { $('#cfgMsg').textContent = 'Rellena todos los campos.'; return; }
   CFG = c; $('#cfgMsg').textContent = 'Comprobando…';
-  try { await gh.listEpubs(); cfg.save(c); $('#cfgMsg').textContent = ''; openLibrary(true); }
+  try { await gh.listEpubs(); localStorage.setItem('cfg', JSON.stringify(c)); $('#cfgMsg').textContent = ''; openLibrary(true); }
   catch (e) { $('#cfgMsg').textContent = e.message; }
 };
 $('#cfgCancel').onclick = () => openLibrary();
 
 /* ---------- Biblioteca ---------- */
-let BOOKS = [];
+let BOOKS = [], LIBMETA = {};
+const info = path => {
+  const m = LIBMETA[path] || {}, p = store.get(path) || {};
+  return { title: m.title || p.title || fileName(path), author: m.author || p.author || '', cover: m.cover, p };
+};
+
 async function openLibrary(refresh = false) {
   show('#library'); applyTheme();
-  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.f === prefs.filter));
+  syncLibraryControls();
   const cached = await db.get('meta', 'list');
-  if (cached && !refresh) { BOOKS = cached; render(); }
+  if (cached && !refresh) { BOOKS = cached.books; LIBMETA = cached.meta || {}; render(); }
   $('#status').textContent = 'Actualizando…';
-  const [list] = await Promise.allSettled([gh.listEpubs(), progress.pull()]);
-  if (list.status === 'fulfilled') { BOOKS = list.value; await db.set('meta', 'list', BOOKS); $('#status').textContent = ''; }
-  else $('#status').textContent = BOOKS.length ? 'Sin conexión: mostrando la última lista guardada.' : list.reason.message;
+  const [list, meta] = await Promise.allSettled([gh.listEpubs(), gh.getJSON(LIBRARY_FILE), store.pull()]);
+  if (list.status === 'fulfilled') {
+    BOOKS = list.value;
+    if (meta.status === 'fulfilled' && meta.value.data) LIBMETA = meta.value.data.books || meta.value.data;
+    await db.set('meta', 'list', { books: BOOKS, meta: LIBMETA });
+    $('#status').textContent = '';
+  } else $('#status').textContent = BOOKS.length ? 'Sin conexión: mostrando la última lista guardada.' : list.reason.message;
   render();
 }
+function syncLibraryControls() {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.f === prefs.filter));
+  $('#sort').value = prefs.sort;
+  $('#grid').classList.toggle('list', prefs.view === 'list');
+  $('#btnView').textContent = prefs.view === 'list' ? '☰' : '▦';
+}
 function render() {
+  // Carpetas
+  const folders = [...new Set(BOOKS.map(b => folderOf(b.path)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  $('#folder').innerHTML = `<option value="">Todas las carpetas</option>` +
+    folders.map(f => `<option value="${esc(f)}">${esc(f.replace(/\//g, ' / '))}</option>`).join('');
+  $('#folder').classList.toggle('hidden', !folders.length);
+  if (!folders.includes(prefs.folder)) prefs.folder = '';
+  $('#folder').value = prefs.folder;
+
   const q = $('#search').value.trim().toLowerCase();
-  let items = BOOKS.map(b => ({ ...b, p: progress.get(b.path) }));
-  if (q) items = items.filter(b => b.path.toLowerCase().includes(q) || (b.p?.title || '').toLowerCase().includes(q));
-  if (prefs.filter === 'reading') items = items.filter(b => b.p && b.p.cfi && !(b.p.pct >= 0.995));
-  if (prefs.filter === 'done') items = items.filter(b => b.p && b.p.pct >= 0.995);
-  if (prefs.filter === 'all') items.sort((a, b) => a.path.localeCompare(b.path, 'es'));
-  else items.sort((a, b) => (b.p?.updated || 0) - (a.p?.updated || 0));
+  let items = BOOKS.map(b => ({ ...b, ...info(b.path) }));
+  if (prefs.folder) items = items.filter(b => folderOf(b.path) === prefs.folder || folderOf(b.path).startsWith(prefs.folder + '/'));
+  if (q) items = items.filter(b => `${b.path} ${b.title} ${b.author}`.toLowerCase().includes(q));
+  const pct = b => b.p.pct || 0;
+  if (prefs.filter === 'reading') items = items.filter(b => b.p.cfi && pct(b) < DONE);
+  if (prefs.filter === 'unread') items = items.filter(b => !b.p.cfi);
+  if (prefs.filter === 'done') items = items.filter(b => pct(b) >= DONE);
+  const cmp = (a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' });
+  const sorters = {
+    recent: (a, b) => (b.p.lastRead || b.p.updated || 0) - (a.p.lastRead || a.p.updated || 0) || cmp(a.title, b.title),
+    title: (a, b) => cmp(a.title, b.title),
+    author: (a, b) => cmp(a.author || '~', b.author || '~') || cmp(a.title, b.title),
+    progress: (a, b) => pct(b) - pct(a) || cmp(a.title, b.title),
+  };
+  items.sort(sorters[prefs.sort]);
 
   const grid = $('#grid'); grid.innerHTML = '';
-  if (!items.length && !q && prefs.filter === 'reading' && BOOKS.length) {
-    $('#status').textContent = 'No estás leyendo nada aún. Mira en "Todos".';
+  if (!$('#status').textContent || $('#status').dataset.auto) {
+    $('#status').dataset.auto = '1';
+    $('#status').textContent = items.length ? `${items.length} libro${items.length > 1 ? 's' : ''}` :
+      (prefs.filter === 'reading' && !q ? 'No estás leyendo nada aún. Mira en "Todos".' : 'Nada por aquí.');
   }
+  const frag = document.createDocumentFragment();
   for (const b of items) {
     const el = document.createElement('div'); el.className = 'book';
-    const title = b.p?.title || nameOf(b.path);
-    const pct = Math.round((b.p?.pct || 0) * 100);
-    el.innerHTML = `<div class="cover"><span></span></div>
-      <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="btitle"></div><div class="bmeta"></div>`;
-    el.querySelector('.cover span').textContent = title;
-    el.querySelector('.btitle').textContent = title;
-    el.querySelector('.bmeta').textContent = [b.p?.author || folderOf(b.path), pct ? pct + '%' : ''].filter(Boolean).join(' · ');
-    db.get('covers', b.path).then(blob => {
-      if (blob) { const img = new Image(); img.src = URL.createObjectURL(blob); el.querySelector('.cover').appendChild(img); }
-    });
+    const pc = Math.round(pct(b) * 100);
+    el.innerHTML = `<div class="cover"><span>${esc(b.title)}</span></div>
+      <div class="btitle">${esc(b.title)}</div>
+      <div class="bmeta">${esc([b.author || folderOf(b.path), pc ? (pc >= 100 ? '✓ Terminado' : pc + '%') : ''].filter(Boolean).join(' · '))}</div>
+      <div class="bar"><i style="width:${pc}%"></i></div>`;
+    el.dataset.path = b.path;
     el.onclick = () => openBook(b.path);
-    grid.appendChild(el);
+    frag.appendChild(el); coverObserver.observe(el);
   }
+  grid.appendChild(frag);
 }
-$('#search').oninput = render;
-$('#tabs').onclick = e => { if (e.target.dataset.f) { prefs.filter = e.target.dataset.f; savePrefs();
-  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b === e.target)); $('#status').textContent = ''; render(); } };
+// Portadas: se cargan al aparecer en pantalla (caché en el dispositivo)
+const coverObserver = new IntersectionObserver(entries => entries.forEach(en => {
+  if (!en.isIntersecting) return;
+  coverObserver.unobserve(en.target); loadCover(en.target);
+}), { rootMargin: '300px' });
+async function loadCover(el) {
+  const path = el.dataset.path;
+  let blob = await db.get('covers', path);
+  const coverPath = LIBMETA[path]?.cover;
+  if (!blob && coverPath && navigator.onLine) {
+    try { blob = await (await gh.raw(coverPath)).blob(); db.set('covers', path, blob); } catch {}
+  }
+  if (blob) { const img = new Image(); img.loading = 'lazy'; img.src = URL.createObjectURL(blob); el.querySelector('.cover').appendChild(img); }
+}
+
+$('#search').oninput = () => { $('#status').dataset.auto = '1'; render(); };
+$('#tabs').onclick = e => { if (e.target.dataset.f) { prefs.filter = e.target.dataset.f; savePrefs(); syncLibraryControls(); render(); } };
+$('#sort').onchange = e => { prefs.sort = e.target.value; savePrefs(); render(); };
+$('#folder').onchange = e => { prefs.folder = e.target.value; savePrefs(); render(); };
+$('#btnView').onclick = () => { prefs.view = prefs.view === 'list' ? 'grid' : 'list'; savePrefs(); syncLibraryControls(); };
 $('#btnRefresh').onclick = () => openLibrary(true);
 $('#btnSettings').onclick = () => openSetup(true);
-$('#btnTheme').onclick = () => { prefs.theme = prefs.theme === 'dark' ? 'light' : 'dark'; savePrefs(); applyTheme(); };
+$('#btnTheme').onclick = () => { prefs.theme = THEMES[(THEMES.indexOf(prefs.theme) + 1) % THEMES.length]; savePrefs(); applyTheme(); };
+$('#btnStats').onclick = openStats;
+
+/* ---------- Estadísticas ---------- */
+const statsKey = '_stats_' + DEVICE;
+function allDays(field = 'days') {
+  const out = {};
+  for (const [k, v] of Object.entries(store.local)) {
+    if (!k.startsWith('_stats_')) continue;
+    for (const [d, n] of Object.entries(v[field] || {})) out[d] = (out[d] || 0) + n;
+  }
+  return out;
+}
+function openStats() {
+  show('#stats');
+  const days = allDays('days'), pages = allDays('pages');
+  const t = today(), now = new Date();
+  const dayStr = off => { const d = new Date(now); d.setDate(d.getDate() - off); return today(d); };
+  // Racha: días seguidos con ≥ 1 min (si hoy aún no has leído, cuenta desde ayer)
+  let streak = 0, off = (days[t] || 0) >= 60 ? 0 : 1;
+  while ((days[dayStr(off)] || 0) >= 60) { streak++; off++; }
+  let best = 0, run = 0;
+  Object.keys(days).sort().forEach((d, i, arr) => {
+    if (days[d] < 60) { run = 0; return; }
+    const prev = i && new Date(arr[i - 1]); const cur = new Date(d);
+    run = prev && days[arr[i - 1]] >= 60 && (cur - prev) / 864e5 === 1 ? run + 1 : 1; best = Math.max(best, run);
+  });
+  let week = 0, month = 0; for (let i = 0; i < 7; i++) week += days[dayStr(i)] || 0; for (let i = 0; i < 30; i++) month += days[dayStr(i)] || 0;
+  const total = Object.values(days).reduce((a, b) => a + b, 0);
+  const year = now.getFullYear();
+  const finished = Object.entries(store.local).filter(([k, v]) => !k.startsWith('_') && v.finishedAt)
+    .map(([k, v]) => ({ path: k, at: v.finishedAt, ...info(k) })).sort((a, b) => b.at - a.at);
+  const thisYear = finished.filter(f => new Date(f.at).getFullYear() === year);
+  const reading = Object.entries(store.local).filter(([k, v]) => !k.startsWith('_') && v.cfi && (v.pct || 0) < DONE).length;
+  const vals = Array.from({ length: 30 }, (_, i) => days[dayStr(29 - i)] || 0), max = Math.max(...vals, 60);
+
+  $('#stats').innerHTML = `
+    <header><button class="icon" id="sBack">←</button><h1>📊 Estadísticas</h1></header>
+    <div class="kpis">
+      <div class="kpi"><b>${fmtMin(days[t] || 0)}</b><span>Hoy</span></div>
+      <div class="kpi"><b>${streak} 🔥</b><span>Racha de días (mejor: ${best})</span></div>
+      <div class="kpi"><b>${fmtMin(week)}</b><span>Últimos 7 días</span></div>
+      <div class="kpi"><b>${fmtMin(month)}</b><span>Últimos 30 días</span></div>
+      <div class="kpi"><b>${thisYear.length}</b><span>Libros terminados en ${year}</span></div>
+      <div class="kpi"><b>${reading}</b><span>Leyendo ahora</span></div>
+      <div class="kpi"><b>${Math.round(total / 3600)} h</b><span>Tiempo total</span></div>
+      <div class="kpi"><b>${Object.values(pages).reduce((a, b) => a + b, 0)}</b><span>Páginas pasadas</span></div>
+    </div>
+    <div class="sect">Minutos de lectura · últimos 30 días</div>
+    <div class="chart">${vals.map((v, i) => `<div class="${v ? '' : 'zero'}" style="height:${Math.max(2, v / max * 100)}%" title="${dayStr(29 - i)}: ${fmtMin(v)}"></div>`).join('')}</div>
+    <div class="chartx"><span>hace 30 días</span><span>hoy</span></div>
+    <div class="sect">Terminados</div>
+    <div class="flist">${finished.length ? finished.map(f => `<div>✓ ${esc(f.title)} <span class="muted">· ${new Date(f.at).toLocaleDateString('es-ES')}</span></div>`).join('')
+      : '<div class="muted">Aún ninguno. ¡A por el primero!</div>'}</div>
+    <p class="muted" style="padding:16px">El tiempo cuenta solo con el libro abierto y en pantalla; si pasas más de 3 minutos sin pasar página, se pausa.</p>`;
+  $('#sBack').onclick = () => openLibrary();
+}
+
+// Cronómetro de lectura
+let lastActivity = 0, tickTimer = null;
+const touchActivity = () => { lastActivity = Date.now(); };
+function startTicking() {
+  stopTicking(); touchActivity();
+  tickTimer = setInterval(() => {
+    if (document.hidden || !rendition || Date.now() - lastActivity > 180000) return;
+    const s = store.get(statsKey) || { days: {}, pages: {} }, d = today();
+    s.days = { ...s.days, [d]: (s.days?.[d] || 0) + 15 };
+    store.set(statsKey, { days: s.days });
+  }, 15000);
+}
+function stopTicking() { clearInterval(tickTimer); tickTimer = null; }
+function countPage() {
+  const s = store.get(statsKey) || {}, d = today();
+  store.local[statsKey] = { ...s, pages: { ...(s.pages || {}), [d]: (s.pages?.[d] || 0) + 1 }, updated: Date.now() };
+}
+
+/* ---------- Pantalla siempre encendida ---------- */
+let wakeLock = null;
+async function requestWake() {
+  if (!prefs.wakeLock || !('wakeLock' in navigator) || document.hidden) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+function releaseWake() { try { wakeLock && wakeLock.release(); } catch {} wakeLock = null; }
 
 /* ---------- Lector ---------- */
 let book = null, rendition = null, current = null;
+const FONTS = {
+  georgia: { label: 'Georgia', css: 'Georgia, "Times New Roman", serif' },
+  literata: { label: 'Literata', css: '"Literata", Georgia, serif', url: 'https://fonts.googleapis.com/css2?family=Literata:ital,wght@0,400;0,700;1,400&display=swap' },
+  sans: { label: 'Sans', css: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' },
+  dyslexic: { label: 'OpenDyslexic', css: '"OpenDyslexic", sans-serif', url: 'https://fonts.cdnfonts.com/css/opendyslexic' },
+};
+const THEME_CSS = {
+  light: { body: { color: '#2b2620 !important', background: '#f6f1e7 !important' } },
+  sepia: { body: { color: '#4a3b28 !important', background: '#f1e4c8 !important' } },
+  dark: { body: { color: '#e8e1d4 !important', background: '#1d1b18 !important' }, a: { color: '#d9905f !important' } },
+  night: { body: { color: '#9c8f78 !important', background: '#000 !important' }, a: { color: '#a8703f !important' }, img: { opacity: '.6' } },
+};
+const HL_COLORS = { yellow: '#f5d142', green: '#7bd389', blue: '#6fb3f2', pink: '#f28bb8' };
 
 async function openBook(path) {
   current = path;
-  show('#reader'); $('#reader').classList.remove('chrome-off');
-  $('#rtitle').textContent = progress.get(path)?.title || nameOf(path);
+  show('#reader'); applyTheme(); $('#reader').classList.remove('chrome-off');
+  $('#rtitle').textContent = info(path).title;
   $('#loading').classList.remove('hidden'); $('#loading').textContent = 'Cargando libro…';
   $('#progress').disabled = true; $('#rPct').textContent = '';
-  setSync(progress.dirty ? 'pending' : 'ok');
+  setSync(store.dirty ? 'pending' : 'ok');
 
   let data = await db.get('books', path);
   if (!data) {
-    try { $('#loading').textContent = 'Descargando…'; data = await gh.download(path); await db.set('books', path, data); }
+    try { $('#loading').textContent = 'Descargando…'; data = await (await gh.raw(path)).arrayBuffer(); await db.set('books', path, data); }
     catch (e) { $('#loading').textContent = e.message + ' — ¿sin conexión?'; return; }
   }
   if (current !== path) return;
-  // Por si otro dispositivo avanzó mientras tanto
-  progress.pull();
+  await store.pull(); // por si otro dispositivo avanzó
 
   book = ePub(data);
-  rendition = book.renderTo('viewer', { width: '100%', height: '100%', flow: 'paginated', spread: 'auto', allowScriptedContent: false });
-  setupThemes();
+  NAV = null; book.loaded.navigation.then(n => { NAV = n; });
+  rendition = book.renderTo('viewer', {
+    width: '100%', height: '100%', flow: prefs.flow === 'scrolled' ? 'scrolled-doc' : 'paginated', spread: 'auto', allowScriptedContent: false,
+  });
+  // Fuentes web dentro del libro
+  rendition.hooks.content.register(contents => {
+    Object.values(FONTS).forEach(f => f.url && contents.addStylesheet(f.url));
+  });
+  applyReaderStyle();
 
-  const saved = progress.get(path);
-  await rendition.display(saved?.cfi || undefined).catch(() => rendition.display());
+  const saved = store.get(path) || {};
+  let ready = false;
+  const me = rendition;
+  rendition.on('relocated', loc => ready && me === rendition && onRelocated(loc));
+  await rendition.display(saved.cfi || undefined).catch(() => rendition.display());
+  if (prefs.flow === 'scrolled' && saved.cfi) { // el modo scroll necesita un segundo salto tras maquetar
+    await new Promise(r => setTimeout(r, 400)); await rendition.display(saved.cfi).catch(() => {});
+  }
+  ready = true;
   $('#loading').classList.add('hidden');
+  store.set(path, { lastRead: Date.now() });
+  drawHighlights();
+  updateBookmarkBtn();
 
-  // Metadatos y portada (una vez)
   book.loaded.metadata.then(m => {
-    if (m.title) $('#rtitle').textContent = m.title;
-    if (!saved?.title && m.title) progress.local[path] = { ...(progress.local[path] || {}), title: m.title, author: m.creator || '' };
+    if (!LIBMETA[path]?.title && m.title) { $('#rtitle').textContent = m.title; store.set(path, { title: m.title, author: m.creator || '' }); }
   });
+  // Portada desde el propio libro si no hay una generada
   db.get('covers', path).then(async c => {
-    if (c) return;
-    try { const u = await book.coverUrl(); if (u) { const blob = await (await fetch(u)).blob(); db.set('covers', path, blob); } } catch {}
+    if (c || LIBMETA[path]?.cover) return;
+    try { const u = await book.coverUrl(); if (u) db.set('covers', path, await (await fetch(u)).blob()); } catch {}
   });
 
-  // Posiciones para el % (se calcula una vez y se guarda)
-  const locKey = path;
-  const cachedLoc = await db.get('locations', locKey);
+  rendition.on('selected', onSelected);
+  rendition.on('keyup', onKey);
+  rendition.on('click', onTap);
+  rendition.on('touchstart', e => { tStart = { x: e.changedTouches[0].screenX, y: e.changedTouches[0].screenY, t: Date.now() }; });
+  rendition.on('touchend', onSwipe);
+  startTicking(); requestWake();
+
+  // Posiciones para el % (se calcula una vez por libro y se guarda)
+  const cachedLoc = await db.get('locations', path);
   if (cachedLoc) book.locations.load(cachedLoc);
-  else { $('#rPct').textContent = 'calculando…'; await book.locations.generate(1600); db.set('locations', locKey, book.locations.save()); }
+  else { $('#rPct').textContent = 'calculando…'; await book.locations.generate(1600); db.set('locations', path, book.locations.save()); }
   if (current !== path) return;
   $('#progress').disabled = false; updatePct(rendition.currentLocation());
+}
 
-  rendition.on('relocated', loc => {
-    updatePct(loc);
-    const pct = book.locations.length() ? book.locations.percentageFromCfi(loc.start.cfi) : (progress.get(path)?.pct || 0);
-    progress.set(path, { cfi: loc.start.cfi, pct: loc.atEnd ? 1 : pct });
-  });
-  rendition.on('keyup', onKey);
-  rendition.on('click', () => $('#reader').classList.toggle('chrome-off'));
+function onRelocated(loc) {
+  touchActivity(); countPage(); updatePct(loc); updateBookmarkBtn();
+  const prev = store.get(current) || {};
+  const pct = book.locations.length() ? book.locations.percentageFromCfi(loc.start.cfi) : (prev.pct || 0);
+  const patch = { cfi: loc.start.cfi, pct: loc.atEnd ? 1 : pct, lastRead: Date.now() };
+  if ((loc.atEnd || pct >= DONE) && !prev.finishedAt) { patch.finishedAt = Date.now(); toast('🎉 ¡Libro terminado!'); }
+  store.set(current, patch);
 }
 function updatePct(loc) {
   if (!loc || !loc.start || !book.locations.length()) return;
@@ -276,18 +446,25 @@ function updatePct(loc) {
 }
 $('#progress').onchange = e => rendition && rendition.display(book.locations.cfiFromPercentage(e.target.value / 1000));
 
-function setupThemes() {
-  const light = { body: { color: '#2b2620', background: '#f6f1e7' } };
-  const dark = { body: { color: '#e8e1d4', background: '#1d1b18' }, a: { color: '#d9905f' } };
-  rendition.themes.register('light', light); rendition.themes.register('dark', dark);
+function applyReaderStyle() {
+  if (!rendition) return;
+  Object.entries(THEME_CSS).forEach(([k, v]) => rendition.themes.register(k, v));
   rendition.themes.select(prefs.theme);
   rendition.themes.fontSize(prefs.fontSize + '%');
-  rendition.themes.override('font-family', prefs.font === 'serif' ? 'Georgia, "Times New Roman", serif' : 'system-ui, sans-serif');
-  rendition.themes.override('line-height', '1.6');
+  rendition.themes.override('font-family', FONTS[prefs.font].css, true);
+  rendition.themes.override('line-height', String(prefs.lineHeight), true);
+  rendition.themes.override('text-align', prefs.justify ? 'justify' : 'left', true);
+  rendition.themes.override('hyphens', prefs.justify ? 'auto' : 'manual', true);
+  const pad = `0 ${prefs.margin}%`;
+  if ($('#viewer').style.padding !== pad) {
+    const cfi = rendition.location?.start?.cfi;
+    $('#viewer').style.padding = pad;
+    setTimeout(() => { try { rendition.resize(); if (cfi) rendition.display(cfi); } catch {} }, 250);
+  }
 }
 
 function closeBook() {
-  progress.push();
+  hideHlBar(); closePanel(); stopTicking(); releaseWake(); store.push();
   if (book) book.destroy();
   book = rendition = current = null;
   $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
@@ -295,57 +472,242 @@ function closeBook() {
 }
 $('#rBack').onclick = closeBook;
 
-/* Navegación: toques laterales, deslizar y teclado */
-const next = () => rendition && rendition.next();
-const prev = () => rendition && rendition.prev();
-$('#zprev').onclick = prev; $('#znext').onclick = next;
-$('#zmid').onclick = () => $('#reader').classList.toggle('chrome-off');
-let tx0 = null;
-$('#viewer').addEventListener('touchstart', e => { tx0 = e.touches[0].clientX; }, { passive: true });
-$('#viewer').addEventListener('touchend', e => {
-  if (tx0 === null) return; const dx = e.changedTouches[0].clientX - tx0; tx0 = null;
-  if (Math.abs(dx) > 50) dx < 0 ? next() : prev();
-}, { passive: true });
+/* Navegación: tocar laterales, deslizar, teclado */
+const next = () => { touchActivity(); rendition && rendition.next(); };
+const prev = () => { touchActivity(); rendition && rendition.prev(); };
+let tStart = null, lastSwipe = 0;
+function onTap(e) {
+  if (Date.now() - lastSwipe < 400) return;
+  const sel = e.view && e.view.getSelection && e.view.getSelection();
+  if (sel && !sel.isCollapsed) return;
+  if (e.target.closest && e.target.closest('a')) return;
+  if (!$('#hlbar').classList.contains('hidden')) { hideHlBar(); return; }
+  const frame = e.view.frameElement, rect = frame ? frame.getBoundingClientRect() : { left: 0 };
+  const x = rect.left + e.clientX, w = window.innerWidth;
+  if (prefs.flow === 'paginated' && x < w * 0.25) prev();
+  else if (prefs.flow === 'paginated' && x > w * 0.75) next();
+  else $('#reader').classList.toggle('chrome-off');
+}
+function onSwipe(e) {
+  if (!tStart || prefs.flow !== 'paginated') return;
+  const dx = e.changedTouches[0].screenX - tStart.x, dy = e.changedTouches[0].screenY - tStart.y;
+  const sel = e.view && e.view.getSelection && e.view.getSelection();
+  if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - tStart.t < 800 && (!sel || sel.isCollapsed)) {
+    lastSwipe = Date.now(); dx < 0 ? next() : prev();
+  }
+  tStart = null;
+}
 function onKey(e) {
-  if ($('#reader').classList.contains('hidden')) return;
-  if (['ArrowRight', 'PageDown', ' '].includes(e.key)) next();
+  if ($('#reader').classList.contains('hidden') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+  if (['ArrowRight', 'PageDown'].includes(e.key)) next();
   if (['ArrowLeft', 'PageUp'].includes(e.key)) prev();
-  if (e.key === 'Escape') closePanel();
+  if (e.key === 'Escape') { closePanel(); hideHlBar(); }
+  if (e.key === 'b') toggleBookmark();
 }
 document.addEventListener('keyup', onKey);
 
-/* Paneles: índice y ajustes de lectura */
+/* ---------- Marcadores ---------- */
+function bookmarkHere() {
+  const loc = rendition?.currentLocation(); if (!loc || !loc.start) return -1;
+  const list = store.get(current)?.bookmarks || [], CFI = new ePub.CFI();
+  return list.findIndex(b => { try { return CFI.compare(b.cfi, loc.start.cfi) >= 0 && CFI.compare(b.cfi, loc.end.cfi) <= 0; } catch { return false; } });
+}
+function updateBookmarkBtn() { $('#rBookmark').classList.toggle('on', bookmarkHere() >= 0); $('#rBookmark').textContent = bookmarkHere() >= 0 ? '🔖' : '🏷'; }
+async function toggleBookmark() {
+  if (!rendition) return;
+  const list = [...(store.get(current)?.bookmarks || [])], i = bookmarkHere();
+  if (i >= 0) { list.splice(i, 1); toast('Marcador quitado'); }
+  else {
+    const loc = rendition.currentLocation();
+    let snippet = '';
+    try {
+      const contents = rendition.getContents()[0];
+      const range = contents && new ePub.CFI(loc.start.cfi).toRange(contents.document);
+      const node = range && (range.startContainer.nodeType === 3 ? range.startContainer.parentNode : range.startContainer);
+      snippet = (node?.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    } catch {}
+    list.push({ id: Date.now().toString(36), cfi: loc.start.cfi, pct: book.locations.length() ? book.locations.percentageFromCfi(loc.start.cfi) : 0,
+      chapter: chapterOf(loc.start.href), text: snippet, at: Date.now() });
+    toast('Marcador añadido');
+  }
+  store.set(current, { bookmarks: list }); updateBookmarkBtn();
+}
+$('#rBookmark').onclick = toggleBookmark;
+let NAV = null;
+function chapterOf(href) {
+  if (!NAV || !href) return '';
+  const clean = h => (h || '').split('#')[0].split('/').pop();
+  let found = '';
+  const walk = items => items.forEach(i => { if (clean(i.href) === clean(href) && !found) found = i.label.trim(); if (i.subitems) walk(i.subitems); });
+  walk(NAV.toc); return found;
+}
+
+/* ---------- Subrayados y notas ---------- */
+let pendingSel = null;
+function onSelected(cfiRange, contents) {
+  touchActivity();
+  pendingSel = { cfi: cfiRange, contents };
+  showHlBar(null);
+}
+function showHlBar(existing) {
+  const bar = $('#hlbar');
+  const sel = existing ? existing.color : null;
+  bar.innerHTML = Object.entries(HL_COLORS).map(([k, c]) =>
+    `<button class="dot${sel === k ? ' sel' : ''}" data-c="${k}" style="background:${c}" title="${k}"></button>`).join('') +
+    `<button class="icon" data-a="note" title="Nota">📝</button><button class="icon" data-a="copy" title="Copiar">📋</button>` +
+    (existing ? `<button class="icon" data-a="del" title="Borrar">🗑</button>` : '') + `<button class="icon" data-a="x">✕</button>`;
+  bar.classList.remove('hidden');
+  bar.onclick = async e => {
+    const c = e.target.dataset.c, a = e.target.dataset.a;
+    if (c) existing ? updateHighlight(existing.id, { color: c }) : await saveHighlight(c);
+    if (a === 'note') { const h = existing || await saveHighlight('yellow'); if (h) editNote(h.id); }
+    if (a === 'copy') { const t = existing ? existing.text : await selText(); navigator.clipboard?.writeText(t).then(() => toast('Copiado')); }
+    if (a === 'del') deleteHighlight(existing.id);
+    if (c || a) hideHlBar();
+  };
+}
+function hideHlBar() {
+  $('#hlbar').classList.add('hidden');
+  try { pendingSel?.contents?.window.getSelection().removeAllRanges(); } catch {}
+  pendingSel = null;
+}
+async function selText() {
+  try { const t = pendingSel.contents.window.getSelection().toString(); if (t.trim()) return t; } catch {}
+  try { return (await book.getRange(pendingSel.cfi)).toString(); } catch { return ''; }
+}
+async function saveHighlight(color) {
+  if (!pendingSel) return null;
+  const h = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), cfi: pendingSel.cfi, color,
+    text: (await selText()).trim().slice(0, 1000), note: '', chapter: chapterOf(rendition.currentLocation()?.start?.href), at: Date.now(),
+    pct: book.locations.length() ? book.locations.percentageFromCfi(pendingSel.cfi) : 0 };
+  const list = [...(store.get(current)?.highlights || []), h];
+  store.set(current, { highlights: list }); paintHighlight(h);
+  return h;
+}
+function updateHighlight(id, patch) {
+  const list = (store.get(current)?.highlights || []).map(h => h.id === id ? { ...h, ...patch } : h);
+  store.set(current, { highlights: list });
+  const h = list.find(x => x.id === id);
+  try { rendition.annotations.remove(h.cfi, 'highlight'); } catch {}
+  paintHighlight(h);
+}
+function deleteHighlight(id) {
+  const all = store.get(current)?.highlights || [], h = all.find(x => x.id === id);
+  if (h) try { rendition.annotations.remove(h.cfi, 'highlight'); } catch {}
+  store.set(current, { highlights: all.filter(x => x.id !== id) }); toast('Subrayado borrado');
+}
+function paintHighlight(h) {
+  try {
+    rendition.annotations.add('highlight', h.cfi, { id: h.id }, () => {
+      const cur = (store.get(current)?.highlights || []).find(x => x.id === h.id);
+      if (cur) { pendingSel = null; showHlBar(cur); if (cur.note) toast('📝 ' + cur.note, 4000); }
+    }, 'hl', { fill: HL_COLORS[h.color] || HL_COLORS.yellow, 'fill-opacity': prefs.theme === 'dark' || prefs.theme === 'night' ? '0.35' : '0.45', 'mix-blend-mode': 'multiply' });
+  } catch {}
+}
+function drawHighlights() { (store.get(current)?.highlights || []).forEach(paintHighlight); }
+function editNote(id) {
+  const h = (store.get(current)?.highlights || []).find(x => x.id === id); if (!h) return;
+  openPanel(`<h3>📝 Nota</h3><div class="ann"><q style="border-color:${HL_COLORS[h.color]}">${esc(h.text)}</q></div>
+    <textarea id="noteTxt" rows="6" placeholder="Escribe tu nota…">${esc(h.note)}</textarea>
+    <div class="row"><button class="primary" id="noteSave">Guardar</button><button id="noteCancel">Cancelar</button></div>`);
+  $('#noteTxt').focus();
+  $('#noteSave').onclick = () => { updateHighlight(id, { note: $('#noteTxt').value.trim() }); closePanel(); toast('Nota guardada'); };
+  $('#noteCancel').onclick = closePanel;
+}
+
+/* ---------- Paneles ---------- */
 function openPanel(html) { $('#panelbox').innerHTML = html; $('#panel').classList.remove('hidden'); }
 function closePanel() { $('#panel').classList.add('hidden'); }
 $('#panel').onclick = e => { if (e.target.id === 'panel') closePanel(); };
 
 $('#rToc').onclick = async () => {
   if (!book) return;
-  const nav = await book.loaded.navigation;
+  NAV = NAV || await book.loaded.navigation;
   openPanel('<h3>Índice</h3><div id="toc"></div>');
   const add = (items, depth) => items.forEach(i => {
-    const a = document.createElement('a'); a.href = '#'; a.textContent = i.label.trim();
+    const a = document.createElement('a'); a.href = '#'; a.className = 'item'; a.textContent = i.label.trim();
     a.style.paddingLeft = depth * 14 + 'px';
     a.onclick = ev => { ev.preventDefault(); rendition.display(i.href); closePanel(); };
     $('#toc').appendChild(a); if (i.subitems?.length) add(i.subitems, depth + 1);
   });
-  add(nav.toc, 0);
+  add(NAV.toc, 0);
 };
-$('#rSettings').onclick = () => {
-  openPanel(`<h3>Lectura</h3>
-    <div class="row">Tamaño <button id="fsm">A−</button><span id="fsv">${prefs.fontSize}%</span><button id="fsp">A+</button></div>
-    <div class="row">Letra <button id="fserif">Serif</button><button id="fsans">Sans</button></div>
-    <div class="row">Tema <button id="tl">Claro</button><button id="td">Oscuro</button></div>
-    <hr><div class="row"><button id="dl">Quitar este libro de la caché del dispositivo</button></div>`);
-  const fs = d => { prefs.fontSize = Math.min(200, Math.max(60, prefs.fontSize + d)); savePrefs();
-    $('#fsv').textContent = prefs.fontSize + '%'; rendition.themes.fontSize(prefs.fontSize + '%'); };
-  $('#fsm').onclick = () => fs(-10); $('#fsp').onclick = () => fs(10);
-  const font = f => { prefs.font = f; savePrefs(); setupThemes(); };
-  $('#fserif').onclick = () => font('serif'); $('#fsans').onclick = () => font('sans');
-  const th = t => { prefs.theme = t; savePrefs(); applyTheme(); rendition.themes.select(t); };
-  $('#tl').onclick = () => th('light'); $('#td').onclick = () => th('dark');
-  $('#dl').onclick = async () => { await db.del('books', current); toast('Se volverá a descargar la próxima vez'); };
-};
+
+$('#rNotes').onclick = () => renderNotes('hl');
+function renderNotes(tab) {
+  const e = store.get(current) || {};
+  const hls = [...(e.highlights || [])].sort((a, b) => (a.pct || 0) - (b.pct || 0));
+  const bms = [...(e.bookmarks || [])].sort((a, b) => (a.pct || 0) - (b.pct || 0));
+  const pc = x => Math.round((x || 0) * 100) + '%';
+  openPanel(`<div class="seg" style="margin-bottom:12px">
+      <button data-t="hl" class="${tab === 'hl' ? 'on' : ''}">Subrayados (${hls.length})</button>
+      <button data-t="bm" class="${tab === 'bm' ? 'on' : ''}">Marcadores (${bms.length})</button>
+      ${hls.length ? '<button data-t="export" title="Exportar subrayados">⇩</button>' : ''}</div>
+    <div id="annlist">${tab === 'hl'
+      ? (hls.map(h => `<div class="ann" data-id="${h.id}" data-cfi="${esc(h.cfi)}"><q style="border-color:${HL_COLORS[h.color]}">${esc(h.text)}</q>
+          ${h.note ? `<div class="note">📝 ${esc(h.note)}</div>` : ''}
+          <div class="meta"><span>${esc(h.chapter || '')} · ${pc(h.pct)}</span><span><a href="#" data-edit="${h.id}">nota</a> · <a href="#" data-del="${h.id}">borrar</a></span></div></div>`).join('')
+        || '<p class="muted">Selecciona texto mientras lees para subrayar.</p>')
+      : (bms.map(b => `<div class="ann" data-cfi="${esc(b.cfi)}"><div>🔖 ${esc(b.chapter || 'Marcador')} · ${pc(b.pct)}</div>
+          ${b.text ? `<div class="note muted">${esc(b.text)}…</div>` : ''}
+          <div class="meta"><span>${new Date(b.at).toLocaleDateString('es-ES')}</span><span><a href="#" data-delbm="${b.id}">borrar</a></span></div></div>`).join('')
+        || '<p class="muted">Pulsa 🏷 arriba para marcar la página actual.</p>')}</div>`);
+  $('#panelbox').onclick = ev => {
+    const t = ev.target;
+    if (t.dataset.t === 'export') return exportNotes();
+    if (t.dataset.t) return renderNotes(t.dataset.t);
+    if (t.dataset.edit) { ev.preventDefault(); return editNote(t.dataset.edit); }
+    if (t.dataset.del) { ev.preventDefault(); deleteHighlight(t.dataset.del); return renderNotes('hl'); }
+    if (t.dataset.delbm) { ev.preventDefault(); store.set(current, { bookmarks: (store.get(current).bookmarks || []).filter(b => b.id !== t.dataset.delbm) }); updateBookmarkBtn(); return renderNotes('bm'); }
+    const item = t.closest('.ann');
+    if (item) { rendition.display(item.dataset.cfi); closePanel(); }
+  };
+}
+function exportNotes() {
+  const e = store.get(current) || {}, inf = info(current);
+  const md = `# ${inf.title}\n${inf.author ? `*${inf.author}*\n` : ''}\n` + [...(e.highlights || [])].sort((a, b) => a.pct - b.pct)
+    .map(h => `> ${h.text.replace(/\n+/g, ' ')}\n\n${h.note ? `📝 ${h.note}\n\n` : ''}— ${h.chapter || ''} (${Math.round(h.pct * 100)}%)\n`).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+  a.download = `${inf.title} - subrayados.md`; a.click();
+}
+
+/* ---------- Ajustes de lectura ---------- */
+$('#rSettings').onclick = renderTextSettings;
+function renderTextSettings() {
+  const seg = (name, opts, cur) => `<div class="seg">${opts.map(([v, l]) =>
+    `<button data-k="${name}" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  openPanel(`<h3>Texto y pantalla</h3>
+    <div class="row"><span>Tamaño</span><button data-fs="-10">A−</button><b>${prefs.fontSize}%</b><button data-fs="10">A+</button></div>
+    <div class="row"><span>Letra</span>${seg('font', Object.entries(FONTS).map(([k, f]) => [k, f.label]), prefs.font)}</div>
+    <div class="row"><span>Interlineado</span>${seg('lineHeight', [[1.3, 'Compacto'], [1.6, 'Normal'], [1.9, 'Amplio'], [2.2, 'Muy amplio']], prefs.lineHeight)}</div>
+    <div class="row"><span>Márgenes</span>${seg('margin', [[0, 'Ninguno'], [2, 'Pequeños'], [6, 'Medios'], [12, 'Grandes']], prefs.margin)}</div>
+    <div class="row"><span>Alineación</span>${seg('justify', [[true, 'Justificado'], [false, 'Izquierda']], prefs.justify)}</div>
+    <div class="row"><span>Tema</span>${seg('theme', [['light', '☀ Claro'], ['sepia', '📜 Sepia'], ['dark', '🌙 Oscuro'], ['night', '🌑 Noche']], prefs.theme)}</div>
+    <div class="row"><span>Modo</span>${seg('flow', [['paginated', 'Páginas'], ['scrolled', 'Scroll']], prefs.flow)}</div>
+    <div class="row"><span>Pantalla</span>${seg('wakeLock', [[true, 'Siempre encendida'], [false, 'Normal']], prefs.wakeLock)}</div>
+    ${'wakeLock' in navigator ? '' : '<p class="muted">Tu navegador no permite mantener la pantalla encendida.</p>'}
+    <hr><button id="dl">Quitar este libro de la caché del dispositivo</button>`);
+  $('#panelbox').onclick = e => {
+    const t = e.target;
+    if (t.dataset.fs) { prefs.fontSize = Math.min(220, Math.max(60, prefs.fontSize + Number(t.dataset.fs))); }
+    else if (t.dataset.k) {
+      const k = t.dataset.k, raw = t.dataset.v;
+      const v = raw === 'true' ? true : raw === 'false' ? false : isNaN(raw) ? raw : Number(raw);
+      const flowChanged = k === 'flow' && v !== prefs.flow;
+      prefs[k] = v;
+      if (k === 'wakeLock') v ? requestWake() : releaseWake();
+      if (flowChanged) { savePrefs(); const p = current; closePanel(); reopen(p); return; }
+    } else if (t.id === 'dl') { db.del('books', current); toast('Se volverá a descargar la próxima vez'); return; }
+    else return;
+    savePrefs(); applyTheme(); applyReaderStyle(); renderTextSettings();
+  };
+}
+async function reopen(path) {
+  stopTicking(); store.push();
+  if (book) book.destroy(); book = rendition = null;
+  $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
+  openBook(path);
+}
 
 /* ---------- Arranque ---------- */
 applyTheme();

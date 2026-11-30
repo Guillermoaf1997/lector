@@ -1,5 +1,5 @@
 // Caché del lector para que abra sin conexión (los libros van en IndexedDB)
-const CACHE = 'lector-v1';
+const CACHE = 'lector-v2';
 const ASSETS = ['./', 'index.html', 'app.js', 'manifest.json', 'icon.svg',
   'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
   'https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js'];
