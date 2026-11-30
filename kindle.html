@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Mi Biblioteca (Kindle)</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: Georgia, "Times New Roman", serif; overflow: hidden; height: 100%; }
+  button { font-family: inherit; font-size: 20px; background: #fff; color: #000; border: 2px solid #000; border-radius: 6px; padding: 8px 14px; margin: 0; }
+  input { font-size: 20px; width: 96%; padding: 6px; border: 2px solid #000; font-family: monospace; }
+  .hide { display: none !important; }
+  .bar { height: 54px; border-bottom: 2px solid #000; display: -webkit-box; -webkit-box-align: center; padding: 0 8px; overflow: hidden; }
+  .bar .t { -webkit-box-flex: 1; font-size: 20px; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
+  .bar button { margin-left: 6px; padding: 6px 12px; }
+  #bottom { border-top: 2px solid #000; border-bottom: 0; }
+  #bottom .t { text-align: center; font-weight: normal; font-size: 18px; }
+  .scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 14px; }
+  .book { border-bottom: 1px solid #000; padding: 14px 4px; }
+  .book b { font-size: 22px; display: block; }
+  .book small { font-size: 17px; }
+  .pbar { height: 8px; border: 1px solid #000; margin-top: 6px; }
+  .pbar i { display: block; height: 100%; background: #000; }
+  #page { position: relative; overflow: hidden; margin: 0 22px; }
+  #content { line-height: 1.5; text-align: justify; }
+  #content p { margin: 0; text-indent: 1.4em; }
+  #content h2, #content h3 { text-align: center; margin: 0.8em 0 0.6em; line-height: 1.3; text-indent: 0; }
+  #content h2 { font-size: 1.35em; } #content h3 { font-size: 1.15em; }
+  #content blockquote { margin: 0.4em 1.2em; font-style: italic; }
+  #content hr { border: 0; border-top: 1px solid #000; width: 30%; margin: 1em auto; }
+  #content .endpad { height: 2000px; }
+  .toc a { display: block; padding: 12px 0; border-bottom: 1px solid #000; color: #000; text-decoration: none; font-size: 20px; }
+  h1 { font-size: 26px; margin: 10px 0; }
+  p.msg { font-size: 19px; }
+  #code { font-family: monospace; font-size: 38px; font-weight: bold; text-align: center; letter-spacing: 2px; margin: 18px 0; }
+</style>
+</head>
+<body>
+
+<!-- CONFIGURACIÓN / VINCULACIÓN -->
+<div id="vSetup" class="hide scroll">
+  <h1>Mi Biblioteca</h1>
+  <p class="msg">Para empezar, vincula este Kindle con tu móvil.</p>
+  <p class="msg">En el móvil abre tu web, pulsa <b>⚙</b> y en <b>"Vincular un Kindle"</b> escribe este código:</p>
+  <div id="code">…</div>
+  <p class="msg" id="pairSt">Esperando al móvil…</p>
+  <p><button onclick="startPair()">Nuevo código</button></p>
+  <hr>
+  <p class="msg">O escribe el token a mano:</p>
+  <input id="tokIn" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <p><button onclick="saveTok(document.getElementById('tokIn').value)">Guardar</button></p>
+  <p class="msg" id="setupMsg"></p>
+</div>
+
+<!-- BIBLIOTECA -->
+<div id="vLib" class="hide">
+  <div class="bar"><div class="t">Mi Biblioteca</div><button onclick="loadLibrary()">Actualizar</button><button onclick="showMenu()">⋯</button></div>
+  <div id="libList" class="scroll"></div>
+</div>
+
+<!-- MENÚ -->
+<div id="vMenu" class="hide">
+  <div class="bar"><div class="t">Opciones</div><button onclick="showLib()">Cerrar</button></div>
+  <div class="scroll">
+    <p class="msg">Tamaño de letra: <button onclick="fontStep(-2)">A−</button> <b id="fsv"></b> <button onclick="fontStep(2)">A+</button></p>
+    <p class="msg"><button onclick="syncNow()">Sincronizar ahora</button> <span id="syncSt"></span></p>
+    <hr>
+    <p class="msg"><button onclick="unlink()">Desvincular este Kindle</button></p>
+    <p class="msg" style="font-size:15px">Versión ligera para Kindle. El progreso se comparte con la web del móvil y el PC.</p>
+  </div>
+</div>
+
+<!-- LECTOR -->
+<div id="vRead" class="hide">
+  <div class="bar" id="top"><button onclick="closeBook()">‹</button><div class="t" id="rTitle"></div><button onclick="showToc()">Índice</button><button onclick="fontStep(-2)">A−</button><button onclick="fontStep(2)">A+</button></div>
+  <div id="page"><div id="content"></div></div>
+  <div id="mask" style="position:absolute;left:0;right:0;background:#fff;height:0"></div>
+  <div class="bar" id="bottom"><button onclick="prevPage()">◀</button><div class="t" id="rInfo"></div><button onclick="nextPage()">▶</button></div>
+</div>
+
+<!-- ÍNDICE -->
+<div id="vToc" class="hide">
+  <div class="bar"><div class="t">Índice</div><button onclick="hideToc()">Cerrar</button></div>
+  <div id="tocList" class="scroll toc"></div>
+</div>
+
+<script src="kpair.js"></script>
+<script>
+/* Lector ligero para el navegador del Kindle (JavaScript ES5, sin librerías). */
+var CFG = { owner: 'Guillermoaf1997', repo: 'mis-libros', branch: 'main' };
+try { var sc = JSON.parse(localStorage.getItem('k_cfg') || 'null'); if (sc) CFG = sc; } catch (e) {}
+var TOKEN = ''; try { TOKEN = localStorage.getItem('kt_token') || ''; } catch (e) {}
+var FS = 22; try { FS = parseInt(localStorage.getItem('k_fs'), 10) || 22; } catch (e) {}
+var LIB = {}, P = {}, DIRTY = false, stopPair = null;
+try { P = JSON.parse(localStorage.getItem('k_progress') || '{}'); DIRTY = localStorage.getItem('k_dirty') === '1'; } catch (e) {}
+
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function nws(s) { return String(s).replace(/\s+/g, '').length; }
+function show(id) {
+  if ($('mask')) $('mask').style.height = '0px';
+  var v = ['vSetup', 'vLib', 'vMenu', 'vRead', 'vToc'];
+  for (var i = 0; i < v.length; i++) $(v[i]).className = (v[i] === id ? '' : 'hide') + (v[i] === 'vSetup' ? ' scroll' : '');
+  sizeScrolls();
+}
+function sizeScrolls() {
+  var h = window.innerHeight, els = document.querySelectorAll('.scroll');
+  for (var i = 0; i < els.length; i++) els[i].style.height = (els[i].id === 'vSetup' ? h - 20 : h - 76) + 'px';
+}
+function saveLocal() { try { localStorage.setItem('k_progress', JSON.stringify(P)); localStorage.setItem('k_dirty', DIRTY ? '1' : '0'); } catch (e) {} }
+function today() { var d = new Date(), m = d.getMonth() + 1, dd = d.getDate(); return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd; }
+
+/* ---------- GitHub ---------- */
+function api(path, opts, cb) {
+  var x = new XMLHttpRequest();
+  x.open(opts.method || 'GET', 'https://api.github.com/repos/' + CFG.owner + '/' + CFG.repo + '/' + path, true);
+  x.setRequestHeader('Authorization', 'token ' + TOKEN);
+  x.setRequestHeader('Accept', opts.raw ? 'application/vnd.github.raw' : 'application/vnd.github+json');
+  if (opts.body) x.setRequestHeader('Content-Type', 'application/json');
+  x.onreadystatechange = function () { if (x.readyState === 4) cb(x.status, x.responseText); };
+  x.send(opts.body || null);
+}
+function encPath(p) { var a = p.split('/'); for (var i = 0; i < a.length; i++) a[i] = encodeURIComponent(a[i]); return a.join('/'); }
+function rawFile(path, cb) { api('contents/' + encPath(path) + '?ref=' + CFG.branch + '&_=' + new Date().getTime(), { raw: true }, cb); }
+function b64dec(s) { return decodeURIComponent(escape(atob(s.replace(/\n/g, '')))); }
+function b64enc(s) { return btoa(unescape(encodeURIComponent(s))); }
+
+/* ---------- Progreso compartido (progress.json) ---------- */
+function merge(remote) {
+  for (var k in remote) {
+    if (!remote.hasOwnProperty(k)) continue;
+    var r = remote[k], l = P[k];
+    if (!l || (r.updated || 0) > (l.updated || 0)) P[k] = r;
+  }
+}
+function pull(cb) {
+  api('contents/progress.json?ref=' + CFG.branch + '&_=' + new Date().getTime(), {}, function (st, txt) {
+    if (st === 200) {
+      try {
+        var j = JSON.parse(txt), data = j.content ? JSON.parse(b64dec(j.content) || '{}') : null;
+        if (!data) { rawFile('progress.json', function (s2, t2) { if (s2 === 200) { merge(JSON.parse(t2)); saveLocal(); } cb && cb(s2 === 200); }); return; }
+        merge(data); saveLocal(); cb && cb(true, j.sha);
+      } catch (e) { cb && cb(false); }
+    } else cb && cb(st === 404);
+  });
+}
+function push(cb, retry) {
+  if (!DIRTY) { cb && cb(true); return; }
+  api('contents/progress.json?ref=' + CFG.branch + '&_=' + new Date().getTime(), {}, function (st, txt) {
+    var sha = null;
+    if (st === 200) { try { var j = JSON.parse(txt); sha = j.sha; if (j.content) merge(JSON.parse(b64dec(j.content) || '{}')); } catch (e) {} }
+    else if (st !== 404) { cb && cb(false); return; }
+    var body = { message: 'Progreso de lectura (Kindle)', content: b64enc(JSON.stringify(P)), branch: CFG.branch };
+    if (sha) body.sha = sha;
+    api('contents/progress.json', { method: 'PUT', body: JSON.stringify(body) }, function (s2) {
+      if (s2 === 200 || s2 === 201) { DIRTY = false; saveLocal(); cb && cb(true); }
+      else if ((s2 === 409 || s2 === 422) && !retry) push(cb, true);
+      else cb && cb(false, s2);
+    });
+  });
+}
+function setEntry(path, patch) {
+  var e = P[path] || {}, k;
+  for (k in patch) if (patch.hasOwnProperty(k)) e[k] = patch[k];
+  e.updated = new Date().getTime(); P[path] = e; DIRTY = true; saveLocal();
+}
+
+/* ---------- Vinculación ---------- */
+function startPair() {
+  if (stopPair) stopPair();
+  var code = KPair.newCode();
+  $('code').innerHTML = KPair.pretty(code);
+  $('pairSt').innerHTML = 'Esperando al móvil…';
+  stopPair = KPair.wait(code, function (tok) { saveTok(tok); }, function (s) {
+    $('pairSt').innerHTML = s === 'waiting' ? 'Esperando al móvil… (no cierres esta página)' :
+      s === 'timeout' ? 'Tiempo agotado. Pulsa "Nuevo código".' : 'Problema con el servicio de vinculación (' + s + ')';
+  });
+}
+function saveTok(t) {
+  t = String(t || '').replace(/\s+/g, '');
+  if (!t) return;
+  TOKEN = t; $('setupMsg').innerHTML = 'Comprobando…';
+  rawFile('library.json', function (st) {
+    if (st === 200) {
+      try { localStorage.setItem('kt_token', t); } catch (e) {}
+      if (stopPair) { stopPair(); stopPair = null; }
+      loadLibrary();
+    } else $('setupMsg').innerHTML = st === 401 ? 'Token incorrecto.' : st === 404 ? 'No encuentro el repositorio.' : 'Error de conexión (' + st + ').';
+  });
+}
+function unlink() {
+  if (!confirm('¿Desvincular este Kindle? Tendrás que volver a vincularlo.')) return;
+  try { localStorage.removeItem('kt_token'); } catch (e) {}
+  TOKEN = ''; show('vSetup'); startPair();
+}
+
+/* ---------- Biblioteca ---------- */
+function showLib() { show('vLib'); renderLib(); }
+function showMenu() { $('fsv').innerHTML = FS + ' px'; $('syncSt').innerHTML = DIRTY ? 'pendiente' : 'al día'; show('vMenu'); }
+function syncNow() { $('syncSt').innerHTML = 'sincronizando…'; push(function (ok) { pull(function () { $('syncSt').innerHTML = ok ? 'al día ✓' : 'sin conexión'; }); }); }
+function loadLibrary() {
+  show('vLib');
+  $('libList').innerHTML = '<p class="msg">Cargando…</p>';
+  try { LIB = JSON.parse(localStorage.getItem('k_lib') || '{}'); } catch (e) { LIB = {}; }
+  rawFile('library.json', function (st, txt) {
+    if (st === 200) { try { LIB = JSON.parse(txt).books || {}; localStorage.setItem('k_lib', JSON.stringify(LIB)); } catch (e) {} }
+    else if (st === 401) { show('vSetup'); $('setupMsg').innerHTML = 'El token ya no es válido. Vuelve a vincular.'; startPair(); return; }
+    push(function () { pull(function () { renderLib(); }); });
+    renderLib();
+  });
+}
+function pathTitle(p) { var b = LIB[p] || {}, e = P[p] || {}; return b.title || e.title || p.replace(/^.*\//, '').replace(/\.epub$/i, '').replace(/_+/g, ' '); }
+function renderLib() {
+  var paths = [], p;
+  for (p in LIB) if (LIB.hasOwnProperty(p)) paths.push(p);
+  paths.sort(function (a, b) {
+    var ea = P[a] || {}, eb = P[b] || {}, ra = ea.lastRead || 0, rb = eb.lastRead || 0;
+    if (ra !== rb) return rb - ra;
+    return pathTitle(a) < pathTitle(b) ? -1 : 1;
+  });
+  var h = '';
+  for (var i = 0; i < paths.length; i++) {
+    p = paths[i];
+    var b = LIB[p], e = P[p] || {}, pc = Math.round((e.pct || 0) * 100);
+    h += '<div class="book" onclick="openBook(' + i + ')"><b>' + esc(pathTitle(p)) + '</b><small>' + esc(b.author || '') +
+      (pc ? ' · ' + (pc >= 100 ? 'Terminado' : pc + '%') : '') + (b.kindle ? '' : ' · (preparándose, prueba en unos minutos)') + '</small>' +
+      '<div class="pbar"><i style="width:' + pc + '%"></i></div></div>';
+  }
+  window._paths = paths;
+  $('libList').innerHTML = h || '<p class="msg">No hay libros.</p>';
+}
+
+/* ---------- Lector ---------- */
+var B = null; // libro abierto: { path, dir, idx, chs:[{i,n}], total, toc, cur, html:{} }
+var blocks = [], blockN = [], chTotal = 0, pageH = 0, lineH = 0, lastTurn = 0;
+
+function openBook(k) {
+  var path = window._paths[k], meta = LIB[path];
+  if (!meta || !meta.kindle) { alert('Este libro aún se está preparando. Vuelve a intentarlo en unos minutos.'); return; }
+  show('vRead'); layout();
+  $('rTitle').innerHTML = esc(pathTitle(path)); $('content').innerHTML = '<p>Cargando…</p>'; $('rInfo').innerHTML = '';
+  rawFile(meta.kindle + '/index.json', function (st, txt) {
+    if (st !== 200) { $('content').innerHTML = '<p>No se pudo cargar el libro (' + st + ').</p>'; return; }
+    var ix = JSON.parse(txt), chs = [], total = 0;
+    for (var i = 0; i < ix.chapters.length; i++) if (ix.chapters[i].n > 0) { chs.push(ix.chapters[i]); total += ix.chapters[i].n; }
+    B = { path: path, dir: meta.kindle, chs: chs, total: total, toc: ix.toc || [], html: {} };
+    setEntry(path, { title: ix.title || pathTitle(path), author: ix.author || '', lastRead: new Date().getTime() });
+    DIRTY = true;
+    pull(function () {
+      var e = P[path] || {}, spine = e.spine, frac = e.chFrac || 0;
+      // Si la web no guardó aún posición por capítulo, usar el % global
+      if (spine == null && e.pct) { var r = fromPct(e.pct); spine = r.i; frac = r.f; }
+      goChapter(spine == null ? chs[0].i : spine, frac);
+    });
+  });
+}
+function fromPct(pct) {
+  var target = pct * B.total, acc = 0;
+  for (var i = 0; i < B.chs.length; i++) { if (acc + B.chs[i].n >= target) return { i: B.chs[i].i, f: (target - acc) / B.chs[i].n }; acc += B.chs[i].n; }
+  return { i: B.chs[B.chs.length - 1].i, f: 1 };
+}
+function chPos(i) { for (var k = 0; k < B.chs.length; k++) if (B.chs[k].i === i) return k; return -1; }
+function layout() {
+  pageH = window.innerHeight - 2 * 56 - 6;
+  lineH = Math.round(FS * 1.5);
+  pageH = Math.floor(pageH / lineH) * lineH;
+  $('page').style.height = pageH + 'px';
+  $('content').style.fontSize = FS + 'px';
+  $('content').style.lineHeight = lineH + 'px';
+}
+function loadChapter(i, cb) {
+  if (B.html[i] != null) { cb(B.html[i]); return; }
+  rawFile(B.dir + '/' + i + '.html', function (st, txt) {
+    if (st === 200) { B.html[i] = txt; cb(txt); } else cb(null, st);
+  });
+}
+function goChapter(i, frac, atEnd) {
+  var k = chPos(i);
+  if (k < 0) { // capítulo sin texto: ir al siguiente con texto
+    for (k = 0; k < B.chs.length && B.chs[k].i < i; k++) {}
+    if (k >= B.chs.length) k = B.chs.length - 1;
+    i = B.chs[k].i; frac = 0;
+  }
+  $('rInfo').innerHTML = 'Cargando…';
+  loadChapter(i, function (html, err) {
+    if (html == null) { $('rInfo').innerHTML = 'Error al cargar (' + err + ')'; return; }
+    B.cur = i;
+    $('content').innerHTML = html + '<div class="endpad"></div>';
+    blocks = []; blockN = []; chTotal = 0;
+    var c = $('content').childNodes;
+    for (var j = 0; j < c.length; j++) if (c[j].nodeType === 1 && c[j].className !== 'endpad') { blocks.push(c[j]); var n = nws(c[j].textContent); blockN.push(n); chTotal += n; }
+    var page = $('page');
+    setTop(atEnd ? lastPageTop() : lineTopAt(topForFrac(frac || 0)));
+    afterMove();
+    // precargar el siguiente
+    var nk = chPos(i) + 1; if (nk < B.chs.length) loadChapter(B.chs[nk].i, function () {});
+  });
+}
+function contentH() { var last = blocks[blocks.length - 1]; return last ? last.offsetTop + last.offsetHeight : 0; }
+function isText(b) { var t = b.tagName; return t === 'P' || t === 'BLOCKQUOTE'; }
+/* Inicio de la línea que contiene la coordenada y (para no cortar líneas) */
+function lineTopAt(y) {
+  for (var j = 0; j < blocks.length; j++) {
+    var b = blocks[j], top = b.offsetTop, bot = top + b.offsetHeight;
+    if (y < top) return top;               // en un hueco entre bloques: empezar en el siguiente
+    if (y < bot) return isText(b) ? top + Math.floor((y - top) / lineH) * lineH : top;
+  }
+  return contentH();
+}
+function nextTop(t) { var n = lineTopAt(t + pageH); return n > t ? n : t + pageH - lineH; }
+function prevTop(t) {
+  if (t <= 0) return 0;
+  var c = lineTopAt(Math.max(0, t - pageH)), guard = 0;
+  while (nextTop(c) < t && guard++ < 50) c = nextTop(c);
+  if (nextTop(c) > t) { var c2 = lineTopAt(c + lineH); if (c2 > c && c2 < t && nextTop(c2) <= t) c = c2; }
+  return c;
+}
+function lastPageTop() { var t = 0, h = contentH(), g = 0; while (t + pageH < h && g++ < 2000) t = nextTop(t); return t; }
+function setTop(t) {
+  var page = $('page'); page.scrollTop = t;
+  // tapar la línea incompleta del final de la página
+  var vis = Math.min(pageH, nextTop(t) - t), m = $('mask');
+  if (t + pageH >= contentH()) vis = pageH;
+  m.style.top = (page.offsetTop + vis) + 'px'; m.style.height = (pageH - vis) + 'px';
+}
+function topForFrac(frac) {
+  var target = frac * chTotal, acc = 0;
+  for (var j = 0; j < blocks.length; j++) {
+    if (acc + blockN[j] >= target && blockN[j] > 0) return blocks[j].offsetTop + (target - acc) / blockN[j] * blocks[j].offsetHeight;
+    acc += blockN[j];
+  }
+  return 0;
+}
+function currentFrac() {
+  var top = $('page').scrollTop, acc = 0;
+  for (var j = 0; j < blocks.length; j++) {
+    var b = blocks[j];
+    if (b.offsetTop + b.offsetHeight > top) {
+      var inside = Math.max(0, top - b.offsetTop) / (b.offsetHeight || 1);
+      return chTotal ? (acc + inside * blockN[j]) / chTotal : 0;
+    }
+    acc += blockN[j];
+  }
+  return 1;
+}
+function nextPage() {
+  if (!B) return;
+  var t = $('page').scrollTop;
+  if (t + pageH >= contentH()) {
+    var k = chPos(B.cur) + 1;
+    if (k < B.chs.length) goChapter(B.chs[k].i, 0);
+    else { setEntry(B.path, { pct: 1, finishedAt: (P[B.path] || {}).finishedAt || new Date().getTime() }); $('rInfo').innerHTML = '¡Libro terminado!'; }
+    return;
+  }
+  setTop(nextTop(t)); afterMove();
+}
+function prevPage() {
+  if (!B) return;
+  var t = $('page').scrollTop;
+  if (t <= 0) { var k = chPos(B.cur) - 1; if (k >= 0) goChapter(B.chs[k].i, 0, true); return; }
+  setTop(prevTop(t)); afterMove();
+}
+var pagesSinceSync = 0, syncTimer = null;
+function afterMove() {
+  var frac = currentFrac(), k = chPos(B.cur), before = 0;
+  for (var j = 0; j < k; j++) before += B.chs[j].n;
+  var pct = B.total ? (before + frac * B.chs[k].n) / B.total : 0;
+  $('rInfo').innerHTML = Math.round(pct * 100) + '%  ·  cap. ' + (k + 1) + '/' + B.chs.length;
+  var patch = { spine: B.cur, chFrac: Math.round(frac * 10000) / 10000, pct: pct, posFrom: 'kindle', lastRead: new Date().getTime() };
+  if (pct >= 0.995 && !(P[B.path] || {}).finishedAt) patch.finishedAt = new Date().getTime();
+  setEntry(B.path, patch);
+  countTime();
+  // subir el progreso cada 10 páginas o tras 1 minuto sin pasar página
+  if (++pagesSinceSync >= 10) { pagesSinceSync = 0; push(); }
+  clearTimeout(syncTimer); syncTimer = setTimeout(function () { pagesSinceSync = 0; push(); }, 60000);
+}
+function countTime() {
+  var now = new Date().getTime(), dt = (now - lastTurn) / 1000;
+  lastTurn = now;
+  if (dt < 2 || dt > 180) return;
+  var key = '_stats_kindle', s = P[key] || { days: {}, pages: {} }, d = today();
+  s.days = s.days || {}; s.pages = s.pages || {};
+  s.days[d] = (s.days[d] || 0) + Math.round(dt); s.pages[d] = (s.pages[d] || 0) + 1;
+  s.updated = now; P[key] = s;
+}
+function closeBook() {
+  clearTimeout(syncTimer); B = null; showLib();
+  push(function () { pull(function () { renderLib(); }); });
+}
+function fontStep(d) {
+  FS = Math.max(14, Math.min(40, FS + d)); try { localStorage.setItem('k_fs', FS); } catch (e) {}
+  $('fsv').innerHTML = FS + ' px';
+  if (B && $('vRead').className.indexOf('hide') < 0) { var f = currentFrac(); layout(); setTop(lineTopAt(topForFrac(f))); afterMove(); }
+}
+function showToc() {
+  if (!B) return;
+  var h = '';
+  for (var j = 0; j < B.toc.length; j++) {
+    var t = B.toc[j]; if (chPos(t.i) < 0 && t.i !== 0) {}
+    h += '<a href="#" onclick="tocGo(' + t.i + ');return false" style="padding-left:' + (t.d * 18) + 'px">' + esc(t.t) + '</a>';
+  }
+  $('tocList').innerHTML = h || '<p class="msg">Este libro no tiene índice.</p>';
+  show('vToc');
+}
+function hideToc() { show('vRead'); }
+function tocGo(i) { show('vRead'); goChapter(i, 0); }
+
+/* Toques: tercio izquierdo = atrás, resto = adelante */
+$('page').onclick = function (ev) {
+  ev = ev || window.event;
+  var x = ev.clientX || (ev.changedTouches && ev.changedTouches[0].clientX) || 0;
+  if (x < window.innerWidth * 0.33) prevPage(); else nextPage();
+};
+window.onresize = function () { sizeScrolls(); if (B) { var f = currentFrac(); layout(); setTop(lineTopAt(topForFrac(f))); } };
+
+/* ---------- Arranque ---------- */
+sizeScrolls();
+if (TOKEN) loadLibrary(); else { show('vSetup'); startPair(); }
+</script>
+</body>
+</html>

@@ -488,6 +488,10 @@ async function openBookInner(path) {
   rendition.on('relocated', loc => ready && me === rendition && onRelocated(loc));
   await withTimeout(rendition.display(saved.cfi || undefined).catch(() => rendition.display()), 20000,
     'El libro tarda demasiado en mostrarse');
+  if (saved.posFrom === 'kindle' && saved.spine != null) {
+    const cfi = await withTimeout(cfiFromKindle(saved.spine, saved.chFrac || 0), 15000, 'kindle').catch(() => null);
+    if (cfi) { saved.cfi = cfi; await rendition.display(cfi).catch(() => {}); toast('Continuando donde lo dejaste en el Kindle'); }
+  }
   if (prefs.flow === 'scrolled' && saved.cfi) { // el modo scroll necesita un segundo salto tras maquetar
     await new Promise(r => setTimeout(r, 400)); await rendition.display(saved.cfi).catch(() => {});
   }
@@ -526,9 +530,57 @@ function onRelocated(loc) {
   touchActivity(); countPage(); updatePct(loc); updateBookmarkBtn(); updateTimeLeft(loc);
   const prev = store.get(current) || {};
   const pct = book.locations.length() ? book.locations.percentageFromCfi(loc.start.cfi) : (prev.pct || 0);
-  const patch = { cfi: loc.start.cfi, pct: loc.atEnd ? 1 : pct, lastRead: Date.now() };
+  const patch = { cfi: loc.start.cfi, pct: loc.atEnd ? 1 : pct, lastRead: Date.now(), posFrom: 'web' };
+  const kp = kindlePos(loc); if (kp) { patch.spine = kp.spine; patch.chFrac = kp.chFrac; }
   if ((loc.atEnd || pct >= DONE) && !prev.finishedAt) { patch.finishedAt = Date.now(); toast('🎉 ¡Libro terminado!'); }
   store.set(current, patch);
+}
+/* ---------- Posición compartida con el Kindle ----------
+   Capítulo (índice del spine) + fracción de caracteres sin espacios dentro del capítulo. */
+const nwsLen = s => s.replace(/\s+/g, '').length;
+function textNodes(doc) {
+  const out = [], w = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
+  let n; while ((n = w.nextNode())) out.push(n);
+  return out;
+}
+function kindlePos(loc) {
+  try {
+    const idx = loc.start.index, c = rendition.getContents().find(x => x.sectionIndex === idx);
+    if (!c) return null;
+    const range = new ePub.CFI(loc.start.cfi).toRange(c.document);
+    if (!range) return null;
+    let node = range.startContainer, off = range.startOffset;
+    if (node.nodeType !== 3) { // apunta a un elemento: usar el primer texto a partir de ahí
+      const target = node.childNodes[off] || node; const w = c.document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      node = w.nextNode() || node; off = 0;
+    }
+    let before = 0;
+    for (const t of textNodes(c.document)) {
+      if (t === node) { before += nwsLen(t.textContent.slice(0, off)); break; }
+      before += nwsLen(t.textContent);
+    }
+    const total = nwsLen(c.document.body.textContent);
+    return total ? { spine: idx, chFrac: Math.round(before / total * 10000) / 10000 } : null;
+  } catch { return null; }
+}
+async function cfiFromKindle(spine, frac) {
+  const item = book.spine.get(spine); if (!item) return null;
+  await rendition.display(item.href);
+  const c = rendition.getContents().find(x => x.sectionIndex === spine); if (!c) return null;
+  const total = nwsLen(c.document.body.textContent), target = frac * total;
+  let acc = 0;
+  for (const t of textNodes(c.document)) {
+    const n = nwsLen(t.textContent);
+    if (n && acc + n >= target) {
+      let need = Math.max(0, Math.round(target - acc)), i = 0;
+      const s = t.textContent;
+      while (i < s.length && need > 0) { if (!/\s/.test(s[i])) need--; i++; }
+      const r = c.document.createRange(); r.setStart(t, Math.min(i, s.length)); r.setEnd(t, Math.min(i, s.length));
+      return c.cfiFromRange(r);
+    }
+    acc += n;
+  }
+  return null;
 }
 function updatePct(loc) {
   if (!loc || !loc.start || !book.locations.length()) return;

@@ -2,6 +2,8 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<script>/* Navegadores antiguos (como el del Kindle) -> versión ligera */
+if (!window.Promise || !window.fetch) { location.replace('kindle.html'); }</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mi Biblioteca</title>
 <link rel="manifest" href="manifest.json">
