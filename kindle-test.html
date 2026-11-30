@@ -17,7 +17,7 @@
 <p>Escribe tus datos y pulsa Probar.</p>
 Usuario: <input id="o" value="Guillermoaf1997"><br>
 Repo: <input id="r" value="mis-libros"><br>
-Token: <input id="t" type="password"><br>
+Token (revisa bien cada letra): <input id="t" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" style="font-family:monospace"><br>
 <button onclick="probar()">Probar</button>
 <ul id="res"></ul>
 <script>
@@ -45,7 +45,8 @@ function probar() {
   linea('JSON', typeof JSON !== 'undefined');
   var x; try { x = new XMLHttpRequest(); } catch (e) {}
   if (!x) { linea('Conexión (XMLHttpRequest)', false); return; }
-  var o = document.getElementById('o').value, r = document.getElementById('r').value, t = document.getElementById('t').value;
+  var o = document.getElementById('o').value.replace(/^\s+|\s+$/g, ''), r = document.getElementById('r').value.replace(/^\s+|\s+$/g, ''), t = document.getElementById('t').value.replace(/\s+/g, '');
+  linea('Token: ' + t.length + ' caracteres, empieza por ' + t.substring(0, 11), t.length > 0);
   var li = document.createElement('li'); li.innerHTML = 'Conectando con GitHub…'; res.appendChild(li);
   try {
     x.open('GET', 'https://api.github.com/repos/' + o + '/' + r + '/contents/library.json', true);
