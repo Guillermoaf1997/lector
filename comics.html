@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<script>if (!window.Promise || !window.fetch) { document.write('<p style="font-size:22px;padding:20px">Los cómics no están disponibles en este navegador. <a href="kindle.html">Volver a los libros</a></p>'); window.stop && window.stop(); }</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mis Cómics</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#111">
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<style>
+  :root { --bg:#141414; --fg:#eee; --muted:#999; --card:#222; --accent:#e5533d; --line:#2c2c2c; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--muted); border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button.on, button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.icon { border:none; font-size:1.15rem; padding:8px; }
+  input, select { font:inherit; padding:10px; border-radius:8px; border:1px solid var(--muted); background:var(--card); color:var(--fg); width:100%; }
+  .hidden { display:none !important; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  header { display:flex; align-items:center; gap:4px; padding:12px 16px; padding-top:calc(12px + env(safe-area-inset-top)); }
+  header h1 { font-size:1.2rem; margin:0; flex:1; }
+  #search { margin:0 16px 10px; width:calc(100% - 32px); }
+  #tabs, #tools { display:flex; gap:8px; padding:0 16px 10px; flex-wrap:wrap; }
+  #tools select { width:auto; flex:1; min-width:130px; padding:8px; }
+  #status { padding:0 16px 8px; color:var(--muted); font-size:.9rem; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:16px; padding:0 16px 40px; }
+  .item { cursor:pointer; }
+  .cover { aspect-ratio:2/3; border-radius:6px; background:var(--card); overflow:hidden; position:relative;
+    display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; font-size:.85rem; color:var(--muted); }
+  .cover img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .cover .badge { position:absolute; top:6px; right:6px; background:rgba(0,0,0,.7); color:#fff; font-size:.7rem; padding:2px 6px; border-radius:10px; z-index:1; }
+  .bar { height:4px; background:var(--card); border-radius:2px; margin-top:6px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .ititle { font-size:.85rem; margin-top:4px; line-height:1.2; max-height:2.4em; overflow:hidden; }
+  .imeta { font-size:.75rem; color:var(--muted); }
+
+  /* Lector */
+  #reader { position:fixed; inset:0; background:#000; display:flex; flex-direction:column; }
+  #rtop, #rbottom { position:absolute; left:0; right:0; z-index:5; display:flex; align-items:center; gap:6px; padding:8px 10px;
+    background:rgba(0,0,0,.8); transition:opacity .2s; }
+  #rtop { top:0; padding-top:calc(8px + env(safe-area-inset-top)); }
+  #rbottom { bottom:0; padding-bottom:calc(10px + env(safe-area-inset-bottom)); font-size:.85rem; color:#ccc; }
+  #reader.ui-off #rtop, #reader.ui-off #rbottom { opacity:0; pointer-events:none; }
+  #rtitle { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.9rem; }
+  #slider { flex:1; accent-color:var(--accent); }
+  #stage { flex:1; overflow:auto; display:flex; align-items:center; justify-content:center; touch-action:pan-x pan-y pinch-zoom; }
+  #stage.fit-width { align-items:flex-start; }
+  #page { max-width:100%; max-height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; display:block; }
+  #stage.fit-width #page { max-height:none; width:100%; height:auto; }
+  #spread { display:flex; max-width:100%; max-height:100%; }
+  #spread img { max-height:100vh; max-width:50vw; object-fit:contain; }
+  #loading { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#aaa; z-index:4; pointer-events:none; text-align:center; padding:20px; }
+
+  #panel { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:20; display:flex; }
+  #panelbox { background:var(--bg); width:min(400px,94%); height:100%; overflow:auto; padding:16px; padding-top:calc(16px + env(safe-area-inset-top)); }
+  .row { display:flex; gap:8px; align-items:center; margin:12px 0; flex-wrap:wrap; }
+  .row > span:first-child { width:100px; font-size:.9rem; }
+  .upl { padding:8px 0; border-bottom:1px solid var(--line); font-size:.9rem; display:flex; justify-content:space-between; gap:8px; }
+  #toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#fff; color:#000; padding:8px 14px; border-radius:20px; font-size:.85rem; z-index:50; }
+</style>
+</head>
+<body>
+
+<section id="library">
+  <header>
+    <h1>🦸 Mis Cómics</h1>
+    <a href="index.html"><button class="icon" title="Ir a los libros">📚</button></a>
+    <button class="icon" id="btnUpload" title="Subir cómics">＋</button>
+    <button class="icon" id="btnRefresh" title="Actualizar">⟳</button>
+    <input type="file" id="upFile" accept=".cbz,application/vnd.comicbook+zip,application/zip" multiple hidden>
+  </header>
+  <input id="search" type="search" placeholder="Buscar cómic o carpeta…">
+  <div id="tabs">
+    <button data-f="reading">Leyendo</button>
+    <button data-f="all">Todos</button>
+    <button data-f="unread">Sin empezar</button>
+    <button data-f="done">Terminados</button>
+  </div>
+  <div id="tools">
+    <select id="sort">
+      <option value="recent">Leídos recientemente</option>
+      <option value="title">Título (A-Z)</option>
+      <option value="progress">Progreso</option>
+    </select>
+    <select id="folder"></select>
+  </div>
+  <div id="status"></div>
+  <div id="grid"></div>
+</section>
+
+<section id="reader" class="hidden">
+  <div id="rtop">
+    <button class="icon" id="rBack" title="Volver">←</button>
+    <div id="rtitle"></div>
+    <button class="icon" id="rFit" title="Ajustar a pantalla / ancho">⤢</button>
+    <button class="icon" id="rSettings" title="Opciones">⚙</button>
+  </div>
+  <div id="stage"><img id="page" alt=""><div id="spread" class="hidden"></div></div>
+  <div id="loading">Cargando…</div>
+  <div id="rbottom">
+    <span id="rNum">1 / 1</span>
+    <input id="slider" type="range" min="0" max="0" value="0">
+    <span id="rSync"></span>
+  </div>
+</section>
+
+<div id="panel" class="hidden"><div id="panelbox"></div></div>
+<div id="toast" class="hidden"></div>
+
+<script>
+'use strict';
+/* Apartado de cómics: independiente de la app de libros.
+   - Lee la configuración de conexión de la app de libros (misma web), pero no la modifica.
+   - Su progreso va en comics-progress.json y su caché en su propia base de datos local. */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const PROGRESS_FILE = 'comics-progress.json', INDEX_FILE = 'comics.json';
+const IMG = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
+let CFG = null; try { CFG = JSON.parse(localStorage.getItem('cfg')); } catch {}
+if (!CFG) location.replace('index.html'); // primero hay que configurar la app de libros
+const prefs = Object.assign({ filter: 'reading', sort: 'recent', folder: '', fit: 'screen', spread: false }, JSON.parse(localStorage.getItem('comicPrefs') || '{}'));
+const savePrefs = () => localStorage.setItem('comicPrefs', JSON.stringify(prefs));
+
+/* ---------- Caché local propia ---------- */
+const db = (() => {
+  let p;
+  const open = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open('comics', 1);
+    r.onupgradeneeded = () => ['files', 'covers', 'meta'].forEach(s => r.result.createObjectStore(s));
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (s, mode, fn) => { const d = await open(); return new Promise((res, rej) => {
+    const t = d.transaction(s, mode), q = fn(t.objectStore(s)); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }); };
+  return { get: (s, k) => tx(s, 'readonly', x => x.get(k)), set: (s, k, v) => tx(s, 'readwrite', x => x.put(v, k)), del: (s, k) => tx(s, 'readwrite', x => x.delete(k)) };
+})();
+
+/* ---------- GitHub ---------- */
+const gh = {
+  enc: p => p.split('/').map(encodeURIComponent).join('/'),
+  req(p, o = {}) {
+    return fetch(`https://api.github.com/repos/${CFG.owner}/${CFG.repo}/${p}`, { ...o, cache: 'no-store',
+      headers: { Authorization: `Bearer ${CFG.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(o.headers || {}) } });
+  },
+  async list() {
+    const r = await this.req(`git/trees/${encodeURIComponent(CFG.branch)}?recursive=1`);
+    if (!r.ok) throw new Error(r.status === 401 ? 'Token no válido' : `Error GitHub ${r.status}`);
+    return (await r.json()).tree.filter(f => f.type === 'blob' && /\.cbz$/i.test(f.path)).map(f => ({ path: f.path, size: f.size }));
+  },
+  async raw(path) {
+    const r = await this.req(`contents/${this.enc(path)}?ref=${encodeURIComponent(CFG.branch)}`, { headers: { Accept: 'application/vnd.github.raw' } });
+    if (!r.ok) throw new Error(`No se pudo descargar (${r.status})`);
+    return r;
+  },
+  async getJSON(path) {
+    const r = await this.req(`contents/${path}?ref=${encodeURIComponent(CFG.branch)}`);
+    if (r.status === 404) return { data: null, sha: null };
+    if (!r.ok) throw new Error(`${path} ${r.status}`);
+    const j = await r.json();
+    const txt = j.content ? new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g, '')), c => c.charCodeAt(0))) : await (await this.raw(path)).text();
+    return { data: JSON.parse(txt || '{}'), sha: j.sha };
+  },
+  put(path, b64, sha, message) {
+    return this.req(`contents/${this.enc(path)}`, { method: 'PUT', body: JSON.stringify({ message, content: b64, branch: CFG.branch, ...(sha ? { sha } : {}) }) });
+  },
+};
+const b64utf8 = s => { const b = new TextEncoder().encode(s); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); };
+
+/* ---------- Progreso (comics-progress.json, separado del de libros) ---------- */
+const store = {
+  local: JSON.parse(localStorage.getItem('comicProgress') || '{}'),
+  dirty: localStorage.getItem('comicDirty') === '1', timer: null,
+  persist() { localStorage.setItem('comicProgress', JSON.stringify(this.local)); localStorage.setItem('comicDirty', this.dirty ? '1' : '0'); },
+  get(k) { return this.local[k] || {}; },
+  set(k, patch) {
+    this.local[k] = { ...(this.local[k] || {}), ...patch, updated: Date.now() };
+    this.dirty = true; this.persist(); sync('pending');
+    if (!this.timer) this.timer = setTimeout(() => this.push(), 20000);
+  },
+  merge(remote) { for (const [k, v] of Object.entries(remote || {})) { const l = this.local[k]; if (!l || (v.updated || 0) > (l.updated || 0)) this.local[k] = v; } this.persist(); },
+  async pull() { try { const { data } = await gh.getJSON(PROGRESS_FILE); this.merge(data); sync(this.dirty ? 'pending' : 'ok'); if (this.dirty) this.push(); } catch { sync('off'); } },
+  async push(retry = true) {
+    clearTimeout(this.timer); this.timer = null;
+    if (!this.dirty || !navigator.onLine) return;
+    sync('syncing');
+    try {
+      const { data, sha } = await gh.getJSON(PROGRESS_FILE); this.merge(data);
+      const r = await gh.put(PROGRESS_FILE, b64utf8(JSON.stringify(this.local)), sha, 'Progreso de cómics');
+      if (r.ok) { this.dirty = false; this.persist(); sync('ok'); }
+      else if ((r.status === 409 || r.status === 422) && retry) return this.push(false);
+      else sync('off');
+    } catch { sync('off'); }
+  },
+};
+function sync(s) { const e = $('#rSync'); if (e) e.textContent = { ok: '☁✓', pending: '☁…', syncing: '☁⟳', off: '☁✕' }[s]; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) store.push(); });
+window.addEventListener('pagehide', () => store.push());
+
+/* ---------- Utilidades ---------- */
+function toast(m, ms = 2500) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), ms); }
+const fileName = p => p.split('/').pop().replace(/\.cbz$/i, '').replace(/_+/g, ' ');
+const folderOf = p => p.includes('/') ? p.split('/').slice(0, -1).join('/') : '';
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+function openPanel(h) { $('#panelbox').innerHTML = h; $('#panel').classList.remove('hidden'); }
+function closePanel() { $('#panel').classList.add('hidden'); }
+$('#panel').onclick = e => { if (e.target.id === 'panel') closePanel(); };
+
+/* ---------- Biblioteca ---------- */
+let LIST = [], META = {};
+const info = p => { const m = META[p] || {}, s = store.get(p); return { title: m.title || fileName(p), pages: s.pages || m.pages || 0, cover: m.cover, writer: m.writer || '', s }; };
+const pctOf = b => b.pages && b.s.page != null ? Math.min(1, (b.s.page + 1) / b.pages) : 0;
+const isDone = b => !!b.s.finishedAt || (b.pages && (b.s.page || 0) >= b.pages - 1);
+
+async function loadLibrary() {
+  const cached = await db.get('meta', 'list');
+  if (cached) { LIST = cached.list; META = cached.meta; render(); }
+  $('#status').textContent = 'Actualizando…';
+  const [l, m] = await Promise.allSettled([gh.list(), gh.getJSON(INDEX_FILE), store.pull()]);
+  if (l.status === 'fulfilled') {
+    LIST = l.value;
+    if (m.status === 'fulfilled' && m.value.data) META = m.value.data.comics || {};
+    db.set('meta', 'list', { list: LIST, meta: META });
+    $('#status').textContent = '';
+  } else $('#status').textContent = LIST.length ? 'Sin conexión: última lista guardada.' : l.reason.message;
+  render();
+}
+function syncControls() {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.f === prefs.filter));
+  $('#sort').value = prefs.sort;
+}
+function render() {
+  syncControls();
+  const folders = [...new Set(LIST.map(c => folderOf(c.path)).filter(Boolean))].sort(natural);
+  $('#folder').innerHTML = '<option value="">Todas las carpetas</option>' + folders.map(f => `<option value="${esc(f)}">${esc(f.replace(/\//g, ' / '))}</option>`).join('');
+  $('#folder').classList.toggle('hidden', folders.length < 2);
+  if (!folders.includes(prefs.folder)) prefs.folder = '';
+  $('#folder').value = prefs.folder;
+  const q = $('#search').value.trim().toLowerCase();
+  let items = LIST.map(c => ({ ...c, ...info(c.path) }));
+  if (prefs.folder) items = items.filter(b => folderOf(b.path) === prefs.folder || folderOf(b.path).startsWith(prefs.folder + '/'));
+  if (q) items = items.filter(b => `${b.path} ${b.title} ${b.writer}`.toLowerCase().includes(q));
+  if (prefs.filter === 'reading') items = items.filter(b => b.s.page != null && !isDone(b));
+  if (prefs.filter === 'unread') items = items.filter(b => b.s.page == null);
+  if (prefs.filter === 'done') items = items.filter(isDone);
+  const sorters = {
+    recent: (a, b) => (b.s.lastRead || 0) - (a.s.lastRead || 0) || natural(a.title, b.title),
+    title: (a, b) => natural(a.title, b.title),
+    progress: (a, b) => pctOf(b) - pctOf(a) || natural(a.title, b.title),
+  };
+  items.sort(sorters[prefs.sort] || sorters.recent);
+  if (!$('#status').textContent || $('#status').dataset.auto) {
+    $('#status').dataset.auto = '1';
+    $('#status').textContent = items.length ? `${items.length} cómic${items.length > 1 ? 's' : ''}` :
+      (!LIST.length ? 'Aún no tienes cómics. Pulsa ＋ para subir tus .cbz.' : prefs.filter === 'reading' && !q ? 'No estás leyendo nada. Mira en "Todos".' : 'Nada por aquí.');
+  }
+  const grid = $('#grid'); grid.innerHTML = '';
+  for (const b of items) {
+    const el = document.createElement('div'); el.className = 'item'; el.dataset.path = b.path;
+    const pc = Math.round(pctOf(b) * 100);
+    el.innerHTML = `<div class="cover"><span>${esc(b.title)}</span>${b.pages ? `<span class="badge">${b.pages} pág.</span>` : ''}</div>
+      <div class="ititle">${esc(b.title)}</div>
+      <div class="imeta">${esc([b.writer || folderOf(b.path), isDone(b) ? '✓ Leído' : b.s.page != null ? `pág. ${b.s.page + 1}` : ''].filter(Boolean).join(' · '))}</div>
+      <div class="bar"><i style="width:${pc}%"></i></div>`;
+    el.onclick = () => openComic(b.path);
+    grid.appendChild(el); coverObs.observe(el);
+  }
+}
+const coverObs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { coverObs.unobserve(e.target); loadCover(e.target); } }), { rootMargin: '300px' });
+async function loadCover(el) {
+  const path = el.dataset.path; let blob = await db.get('covers', path);
+  if (!blob && META[path]?.cover) { try { blob = await (await gh.raw(META[path].cover)).blob(); db.set('covers', path, blob); } catch {} }
+  if (blob) { const i = new Image(); i.src = URL.createObjectURL(blob); el.querySelector('.cover').appendChild(i); }
+}
+$('#search').oninput = () => { $('#status').dataset.auto = '1'; render(); };
+$('#tabs').onclick = e => { if (e.target.dataset.f) { prefs.filter = e.target.dataset.f; savePrefs(); $('#status').dataset.auto = '1'; render(); } };
+$('#sort').onchange = e => { prefs.sort = e.target.value; savePrefs(); render(); };
+$('#folder').onchange = e => { prefs.folder = e.target.value; savePrefs(); render(); };
+$('#btnRefresh').onclick = loadLibrary;
+
+/* ---------- Subir cómics ---------- */
+$('#btnUpload').onclick = () => {
+  const folders = [...new Set(LIST.map(c => folderOf(c.path)).filter(f => f && f.startsWith('comics')))].sort(natural);
+  openPanel(`<h3>＋ Subir cómics</h3>
+    <p class="muted">Se suben a tu repositorio privado, dentro de la carpeta <b>comics</b>. Las portadas aparecen solas en 1–3 minutos.</p>
+    <div class="row"><span>Carpeta</span><select id="upFolder"><option value="comics">comics (raíz)</option>
+      ${folders.filter(f => f !== 'comics').map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('')}
+      <option value="__new">Nueva carpeta…</option></select></div>
+    <input id="upNew" class="hidden" placeholder="Nombre (p. ej. Marvel/Spider-Man)">
+    <div id="upDrop" style="border:2px dashed var(--muted);border-radius:12px;padding:28px;text-align:center;margin:12px 0;cursor:pointer">
+      Arrastra aquí tus .cbz<br><span class="muted">o toca para elegirlos</span></div>
+    <p class="muted">Máximo ~95 MB por archivo (límite de GitHub). En el móvil, mejor cómics de menos de 50 MB.</p>
+    <div id="upList"></div>`);
+  $('#upFolder').onchange = e => $('#upNew').classList.toggle('hidden', e.target.value !== '__new');
+  const d = $('#upDrop');
+  d.onclick = () => $('#upFile').click();
+  d.ondragover = e => { e.preventDefault(); d.style.borderColor = 'var(--accent)'; };
+  d.ondragleave = () => { d.style.borderColor = 'var(--muted)'; };
+  d.ondrop = e => { e.preventDefault(); d.style.borderColor = 'var(--muted)'; upload([...e.dataTransfer.files]); };
+};
+$('#upFile').onchange = e => { upload([...e.target.files]); e.target.value = ''; };
+const fileB64 = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(f); });
+async function upload(files) {
+  files = files.filter(f => /\.cbz$/i.test(f.name));
+  if (!files.length) { toast('Solo se pueden subir archivos .cbz'); return; }
+  let folder = $('#upFolder')?.value || 'comics';
+  if (folder === '__new') folder = 'comics/' + ($('#upNew').value || '').trim();
+  folder = folder.split('/').map(p => p.trim().replace(/[\\:*?"<>|#%]/g, '')).filter(Boolean).join('/') || 'comics';
+  const clean = n => n.replace(/[\\/:*?"<>|#%]/g, '').replace(/\s+/g, '_').replace(/_+/g, '_');
+  const exists = new Set(LIST.map(c => c.path)); let ok = 0;
+  for (const f of files) {
+    const path = `${folder}/${clean(f.name)}`;
+    const row = document.createElement('div'); row.className = 'upl';
+    row.innerHTML = `<span>${esc(f.name)}</span><span class="st muted">…</span>`; $('#upList')?.appendChild(row);
+    const st = t => { const s = row.querySelector('.st'); if (s) s.textContent = t; };
+    if (exists.has(path)) { st('ya existe'); continue; }
+    if (f.size > 95 * 1024 * 1024) { st('demasiado grande (máx. ~95 MB)'); continue; }
+    try {
+      st(`subiendo ${(f.size / 1048576).toFixed(1)} MB…`);
+      const r = await gh.put(path, await fileB64(f), null, `Añadir cómic ${path}`);
+      if (r.ok) { st('✓ subido'); ok++; exists.add(path); LIST.push({ path, size: f.size }); db.set('files', path, f); }
+      else st(r.status === 422 ? 'ya existe' : r.status === 403 ? '✕ sin permiso de escritura' : r.status === 413 ? '✕ demasiado grande para subir desde la web' : `✕ error ${r.status}`);
+    } catch (e) { st('✕ ' + (navigator.onLine ? (e.message || 'error') : 'sin conexión')); }
+  }
+  if (ok) { db.set('meta', 'list', { list: LIST, meta: META }); toast(`${ok} cómic${ok > 1 ? 's' : ''} subido${ok > 1 ? 's' : ''}. Portadas en unos minutos.`, 4000); render(); }
+}
+
+/* ---------- Lector ---------- */
+let C = null; // { path, zip, pages:[entries], i, urls:Map, rtl }
+async function openComic(path) {
+  $('#library').classList.add('hidden'); $('#reader').classList.remove('hidden', 'ui-off');
+  $('#rtitle').textContent = info(path).title; $('#page').removeAttribute('src');
+  $('#loading').classList.remove('hidden'); $('#loading').textContent = 'Cargando…';
+  try {
+    let data = await db.get('files', path);
+    if (!data) {
+      $('#loading').textContent = 'Descargando…';
+      data = await (await gh.raw(path)).blob();
+      db.set('files', path, data).catch(() => toast('No hay espacio para guardarlo en el dispositivo'));
+    }
+    $('#loading').textContent = 'Abriendo…';
+    const zip = await JSZip.loadAsync(data);
+    const pages = Object.values(zip.files).filter(f => !f.dir && IMG.test(f.name) && !f.name.startsWith('__MACOSX') && !f.name.split('/').pop().startsWith('.'))
+      .sort((a, b) => natural(a.name, b.name));
+    if (!pages.length) throw new Error('Este archivo no contiene imágenes');
+    const s = store.get(path);
+    C = { path, zip, pages, i: Math.min(s.page || 0, pages.length - 1), urls: new Map(), rtl: !!s.rtl };
+    $('#slider').max = pages.length - 1;
+    store.set(path, { pages: pages.length, lastRead: Date.now(), page: C.i });
+    applyFit(); await show(C.i);
+    $('#loading').classList.add('hidden');
+    if (s.page) toast(`Continúas en la página ${C.i + 1}`);
+  } catch (e) { $('#loading').textContent = '⚠️ ' + (e.message || e); }
+}
+async function urlFor(i) {
+  if (!C || i < 0 || i >= C.pages.length) return null;
+  if (!C.urls.has(i)) C.urls.set(i, C.pages[i].async('blob').then(b => URL.createObjectURL(b)));
+  return C.urls.get(i);
+}
+function trim(i) { // liberar memoria de páginas lejanas
+  for (const [k, p] of C.urls) if (Math.abs(k - i) > 4) { p.then(u => URL.revokeObjectURL(u)); C.urls.delete(k); }
+}
+const isLandscape = () => innerWidth > innerHeight * 1.1;
+async function show(i) {
+  if (!C) return;
+  i = Math.max(0, Math.min(C.pages.length - 1, i)); C.i = i;
+  const two = prefs.spread && isLandscape() && prefs.fit === 'screen' && i > 0 && i + 1 < C.pages.length;
+  $('#page').classList.toggle('hidden', two); $('#spread').classList.toggle('hidden', !two);
+  if (two) {
+    const [a, b] = await Promise.all([urlFor(i), urlFor(i + 1)]);
+    $('#spread').innerHTML = C.rtl ? `<img src="${b}"><img src="${a}">` : `<img src="${a}"><img src="${b}">`;
+  } else $('#page').src = await urlFor(i);
+  $('#stage').scrollTop = 0; $('#stage').scrollLeft = 0;
+  const last = two ? i + 1 : i;
+  $('#rNum').textContent = two ? `${i + 1}-${i + 2} / ${C.pages.length}` : `${i + 1} / ${C.pages.length}`;
+  $('#slider').value = i; $('#slider').style.direction = C.rtl ? 'rtl' : 'ltr';
+  const patch = { page: i, pages: C.pages.length, lastRead: Date.now() };
+  if (last >= C.pages.length - 1 && !store.get(C.path).finishedAt) { patch.finishedAt = Date.now(); toast('🎉 ¡Cómic terminado!'); }
+  store.set(C.path, patch);
+  for (let k = 1; k <= 3; k++) urlFor(i + k); urlFor(i - 1); // precargar
+  trim(i);
+}
+const step = () => (prefs.spread && isLandscape() && prefs.fit === 'screen' && C.i > 0) ? 2 : 1;
+const next = () => C && show(C.i + (C.i === 0 && prefs.spread && isLandscape() ? 1 : step()));
+const prev = () => C && show(C.i - step());
+function applyFit() { $('#stage').classList.toggle('fit-width', prefs.fit === 'width'); $('#rFit').textContent = prefs.fit === 'width' ? '↔' : '⤢'; }
+$('#rFit').onclick = () => { prefs.fit = prefs.fit === 'width' ? 'screen' : 'width'; savePrefs(); applyFit(); show(C.i); toast(prefs.fit === 'width' ? 'Ajustado al ancho' : 'Página completa'); };
+$('#slider').oninput = e => { $('#rNum').textContent = `${+e.target.value + 1} / ${C.pages.length}`; };
+$('#slider').onchange = e => show(+e.target.value);
+
+// Toques: laterales pasan página (invertido en modo manga), centro muestra/oculta controles
+$('#stage').addEventListener('click', e => {
+  if (!C || Date.now() - lastSwipe < 400) return;
+  const x = e.clientX / innerWidth;
+  const fwd = x > 0.7, back = x < 0.3;
+  if (prefs.fit === 'width' && !fwd && !back) { $('#reader').classList.toggle('ui-off'); return; }
+  if (fwd) C.rtl ? prev() : next(); else if (back) C.rtl ? next() : prev(); else $('#reader').classList.toggle('ui-off');
+});
+let t0 = null, lastSwipe = 0;
+$('#stage').addEventListener('touchstart', e => { t0 = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null; }, { passive: true });
+$('#stage').addEventListener('touchend', e => {
+  if (!t0 || !C || (window.visualViewport && visualViewport.scale > 1.05)) { t0 = null; return; } // con zoom no se pasa página
+  const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - t0.t < 700) {
+    lastSwipe = Date.now(); (dx < 0) !== C.rtl ? next() : prev();
+  }
+  t0 = null;
+}, { passive: true });
+document.addEventListener('keydown', e => {
+  if (!C || $('#reader').classList.contains('hidden')) return;
+  if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); C.rtl ? prev() : next(); }
+  if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); C.rtl ? next() : prev(); }
+  if (e.key === 'Escape') closeComic();
+});
+addEventListener('resize', () => C && show(C.i));
+
+$('#rSettings').onclick = () => {
+  openPanel(`<h3>Opciones</h3>
+    <div class="row"><span>Sentido</span><button id="oL" class="${C.rtl ? '' : 'on'}">Occidental →</button><button id="oR" class="${C.rtl ? 'on' : ''}">← Manga</button></div>
+    <p class="muted">El modo manga se guarda para este cómic.</p>
+    <div class="row"><span>Ajuste</span><button id="fS" class="${prefs.fit === 'screen' ? 'on' : ''}">Página completa</button><button id="fW" class="${prefs.fit === 'width' ? 'on' : ''}">Al ancho</button></div>
+    <div class="row"><span>Horizontal</span><button id="sp1" class="${prefs.spread ? '' : 'on'}">1 página</button><button id="sp2" class="${prefs.spread ? 'on' : ''}">2 páginas</button></div>
+    <p class="muted">"2 páginas" se usa al girar el móvil o en el PC.</p>
+    <hr><div class="row"><button id="oDel">Quitar este cómic del dispositivo</button></div>
+    <p class="muted">Libera espacio. Se volverá a descargar al abrirlo.</p>`);
+  const re = () => { closePanel(); show(C.i); };
+  $('#oL').onclick = () => { C.rtl = false; store.set(C.path, { rtl: false }); re(); };
+  $('#oR').onclick = () => { C.rtl = true; store.set(C.path, { rtl: true }); re(); };
+  $('#fS').onclick = () => { prefs.fit = 'screen'; savePrefs(); applyFit(); re(); };
+  $('#fW').onclick = () => { prefs.fit = 'width'; savePrefs(); applyFit(); re(); };
+  $('#sp1').onclick = () => { prefs.spread = false; savePrefs(); re(); };
+  $('#sp2').onclick = () => { prefs.spread = true; savePrefs(); re(); };
+  $('#oDel').onclick = async () => { await db.del('files', C.path); closePanel(); toast('Quitado del dispositivo'); };
+};
+function closeComic() {
+  if (C) { for (const p of C.urls.values()) p.then(u => URL.revokeObjectURL(u)); }
+  C = null; store.push(); closePanel();
+  $('#reader').classList.add('hidden'); $('#library').classList.remove('hidden');
+  $('#status').dataset.auto = '1'; render();
+}
+$('#rBack').onclick = closeComic;
+
+if (CFG) loadLibrary();
+</script>
+</body>
+</html>
