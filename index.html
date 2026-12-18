@@ -114,8 +114,14 @@ if (!window.Promise || !window.fetch) { location.replace('kindle.html' + locatio
   .upl { padding:8px 0; border-bottom:1px solid var(--line); font-size:.9rem; display:flex; justify-content:space-between; gap:8px; }
   #panelbox.wide { width:min(760px,100%); }
   .nbta { min-height:45vh; resize:vertical; line-height:1.5; font-size:1rem; margin-top:8px; font-family:inherit; }
-  .nbread h4 { margin:18px 0 6px; color:var(--accent); }
-  .nbread p { margin:0; line-height:1.55; }
+  .nbread h4.nbch { margin:22px 0 6px; color:var(--accent); font-size:1.1rem; border-bottom:1px solid var(--line); padding-bottom:4px; }
+  .nbread p { margin:0 0 .7em; line-height:1.55; }
+  .nbread h3, .nbread h4:not(.nbch) { margin:1.1em 0 .4em; font-size:1.2rem; }
+  .nbread h5, .nbread h6 { margin:1em 0 .35em; font-size:1.05rem; }
+  .nbread ul, .nbread ol { margin:0 0 .7em; padding-left:1.4em; line-height:1.5; }
+  .nbread li.sub { margin-left:1.2em; }
+  .nbread blockquote { margin:0 0 .7em; padding-left:10px; border-left:3px solid var(--accent); font-style:italic; }
+  .nbview { min-height:45vh; margin-top:8px; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--card); }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg);
     color:var(--bg); padding:8px 14px; border-radius:20px; font-size:.85rem; z-index:50; }
 </style>

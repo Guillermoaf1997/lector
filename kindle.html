@@ -442,6 +442,26 @@ function showToc() {
   if (curToc > 0) { var el = $('toc' + curToc); if (el) list.scrollTop = Math.max(0, el.offsetTop - list.offsetTop - 60); }
 }
 function hideToc() { show('vRead'); }
+/* Markdown sencillo -> HTML (títulos, listas, negrita, cursiva, citas) */
+function mdK(md) {
+  var lines = String(md || '').replace(/\r/g, '').split('\n'), h = '', inList = false, i, l, m;
+  function inl(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*([^*\s][^*]*)\*/g, '<i>$1</i>'); }
+  for (i = 0; i < lines.length; i++) {
+    l = lines[i];
+    if ((m = /^\s*([-*•]|\d+[.)])\s+(.*)$/.exec(l))) {
+      var tag = /\d/.test(m[1]) ? 'ol' : 'ul';
+      if (inList !== tag) { if (inList) h += '</' + inList + '>'; h += '<' + tag + ' style="margin:4px 0;padding-left:30px">'; inList = tag; }
+      h += '<li style="font-size:19px;margin:2px 0">' + inl(m[2]) + '</li>'; continue;
+    }
+    if (inList) { h += '</' + inList + '>'; inList = false; }
+    if (!l.replace(/\s+/g, '')) continue;
+    if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) { h += '<p style="font-size:' + (m[1].length <= 2 ? 22 : 20) + 'px;font-weight:bold;margin:12px 0 4px">' + inl(m[2]) + '</p>'; continue; }
+    if ((m = /^>\s?(.*)$/.exec(l))) { h += '<p class="msg" style="margin:4px 0 4px 10px;padding-left:8px;border-left:3px solid #000;font-style:italic">' + inl(m[1]) + '</p>'; continue; }
+    h += '<p class="msg" style="margin:4px 0">' + inl(l) + '</p>';
+  }
+  if (inList) h += '</' + inList + '>';
+  return h;
+}
 /* Resúmenes escritos en la web (notes.json): aquí solo se leen */
 function showNotes() {
   if (!B) return;
@@ -452,10 +472,9 @@ function showNotes() {
     for (k in (b.chapters || {})) if (b.chapters.hasOwnProperty(k) && String(b.chapters[k].text || '').replace(/\s+/g, '')) chs.push(b.chapters[k]);
     chs.sort(function (x, y) { return (x.o || 0) - (y.o || 0); });
     for (var j = 0; j < chs.length; j++)
-      h += '<div style="padding:10px 0;border-bottom:1px solid #000"><b style="font-size:21px">' + esc(chs[j].t) + '</b><p class="msg" style="margin:6px 0 0">' +
-        esc(chs[j].text).replace(/\n/g, '<br>') + '</p></div>';
+      h += '<div style="padding:10px 0;border-bottom:2px solid #000"><b style="font-size:23px">' + esc(chs[j].t) + '</b>' + mdK(chs[j].text) + '</div>';
     if (b.final && String(b.final.text || '').replace(/\s+/g, ''))
-      h += '<div style="padding:10px 0"><b style="font-size:21px">Resumen completo</b><p class="msg" style="margin:6px 0 0">' + esc(b.final.text).replace(/\n/g, '<br>') + '</p></div>';
+      h += '<div style="padding:10px 0"><b style="font-size:23px">Resumen completo</b>' + mdK(b.final.text) + '</div>';
     $('notesList').innerHTML = h || '<p class="msg">' + (st === 200 || st === 404 ? 'Aún no hay resúmenes de este libro. Se escriben desde la web en el móvil o el PC (botón ✏️).' : 'No se pudieron cargar (' + st + ').') + '</p>';
     $('notesList').scrollTop = 0;
   });

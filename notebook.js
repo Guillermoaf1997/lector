@@ -78,7 +78,7 @@ function nbCurrentKey(chs) {
 }
 
 /* ---------- Cuaderno (dentro del lector) ---------- */
-let nbState = { tab: 'ch', key: null, chs: [] };
+let nbState = { tab: 'ch', key: null, chs: [], view: false };
 function nbStatus(t) { const e = document.getElementById('nbSt'); if (e) e.textContent = t; }
 const nbPreview = s => { const t = (s || '').replace(/\s+/g, ' ').trim(); return t.length > 90 ? t.slice(0, 90) + '…' : t; };
 
@@ -106,7 +106,9 @@ function renderNotebook() {
     const isCur = c.key === nbCurrentKey(chs);
     body = `<select id="nbSel">${chs.map(x => `<option value="${esc(x.key)}" ${x.key === c.key ? 'selected' : ''}>${'  '.repeat(x.d)}${((b.chapters[x.key] || {}).text || '').trim() ? '✓ ' : ''}${esc(x.t)}</option>`).join('')}</select>
       ${isCur ? '<p class="muted">📍 Estás leyendo este capítulo</p>' : `<p><button id="nbGo">Ir a este capítulo</button></p>`}
-      <textarea id="nbText" class="nbta" placeholder="Escribe aquí tu resumen de este capítulo…">${esc((b.chapters[c.key] || {}).text || '')}</textarea>
+      ${nbModeBar()}
+      ${nbState.view ? `<div class="nbread nbview">${mdToHtml((b.chapters[c.key] || {}).text) || '<p class="muted">Vacío</p>'}</div>`
+        : `<textarea id="nbText" class="nbta" placeholder="Escribe o pega aquí tu resumen de este capítulo…">${esc((b.chapters[c.key] || {}).text || '')}</textarea>`}
       <div class="muted" id="nbSt">${(b.chapters[c.key] || {}).updated ? 'Guardado' : ''}</div>`;
   } else if (tab === 'list') {
     body = chs.map(x => {
@@ -116,7 +118,9 @@ function renderNotebook() {
     }).join('');
   } else if (tab === 'final') {
     body = `<p class="muted">Tu resumen completo del libro.</p>
-      <textarea id="nbFinal" class="nbta" placeholder="Escribe aquí tu resumen completo…">${esc((b.final || {}).text || '')}</textarea>
+      ${nbModeBar()}
+      ${nbState.view ? `<div class="nbread nbview">${mdToHtml((b.final || {}).text) || '<p class="muted">Vacío</p>'}</div>`
+        : `<textarea id="nbFinal" class="nbta" placeholder="Escribe o pega aquí tu resumen completo…">${esc((b.final || {}).text || '')}</textarea>`}
       <div class="muted" id="nbSt">${(b.final || {}).updated ? 'Guardado' : ''}</div>`;
   } else if (tab === 'export') {
     body = nbExportHTML(p);
@@ -126,10 +130,15 @@ function renderNotebook() {
   nbWire();
 }
 let nbSaveT = null;
+function nbModeBar() {
+  return `<div class="seg" style="margin:8px 0 0"><button data-nbv="0" class="${nbState.view ? '' : 'on'}">✏️ Editar</button><button data-nbv="1" class="${nbState.view ? 'on' : ''}">👁 Ver</button>
+    <span class="muted" style="align-self:center">Formato: ## título · - lista · **negrita**</span></div>`;
+}
 function nbWire() {
   const p = current;
   $('#nbClose').onclick = () => { closePanel(); nb.push(); };
   document.querySelectorAll('[data-nbt]').forEach(b => b.onclick = () => { nbState.tab = b.dataset.nbt; renderNotebook(); });
+  document.querySelectorAll('[data-nbv]').forEach(b => b.onclick = () => { nbState.view = b.dataset.nbv === '1'; renderNotebook(); });
   const sel = $('#nbSel'); if (sel) sel.onchange = () => { nbState.key = sel.value; renderNotebook(); };
   const go = $('#nbGo'); if (go) go.onclick = () => { rendition.display(nbState.key); closePanel(); };
   const ta = $('#nbText');
@@ -198,9 +207,97 @@ function viewNotes(p) {
 function nbRender(p) {
   const b = nb.local[p] || {};
   const chs = Object.values(b.chapters || {}).filter(c => (c.text || '').trim()).sort((a, c) => (a.o ?? 0) - (c.o ?? 0));
-  return chs.map(c => `<h4>${esc(c.t)}</h4><p>${esc(c.text.trim()).replace(/\n/g, '<br>')}</p>`).join('') +
-    (b.final && (b.final.text || '').trim() ? `<h4>📘 Resumen completo</h4><p>${esc(b.final.text.trim()).replace(/\n/g, '<br>')}</p>` : '');
+  return chs.map(c => `<h4 class="nbch">${esc(c.t)}</h4>${mdToHtml(c.text)}`).join('') +
+    (b.final && (b.final.text || '').trim() ? `<h4 class="nbch">📘 Resumen completo</h4>${mdToHtml(b.final.text)}` : '');
 }
 
 $('#rNotebook').onclick = () => openNotebook('ch');
 $('#btnNotebook').onclick = openAllNotes;
+
+/* ---------- Formato: pegar con estructura y ver formateado ----------
+   Al pegar, el HTML (Gemini, Docs, webs…) se convierte en Markdown sencillo:
+   ## títulos, - listas, 1. listas numeradas, **negrita**, *cursiva*, > citas. */
+function htmlToMd(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const inline = n => {
+    if (n.nodeType === 3) return n.textContent.replace(/\s+/g, ' ');
+    if (n.nodeType !== 1) return '';
+    const tag = n.tagName, st = n.getAttribute('style') || '';
+    if (/^(SCRIPT|STYLE|META|LINK|TITLE)$/.test(tag)) return '';
+    if (tag === 'BR') return '\n';
+    let s = [...n.childNodes].map(inline).join('');
+    const bold = tag === 'B' || tag === 'STRONG' || /font-weight:\s*(bold|[6-9]00)/.test(st);
+    const ital = tag === 'I' || tag === 'EM' || /font-style:\s*italic/.test(st);
+    const wrap = (x, m) => { const t = x.trim(); return t ? x.replace(t, m + t + m) : x; };
+    if (bold && !/^\*\*/.test(s.trim())) s = wrap(s, '**');
+    if (ital) s = wrap(s, '*');
+    return s;
+  };
+  const out = [];
+  const block = (n, ctx = {}) => {
+    if (n.nodeType === 3) { const t = n.textContent.replace(/\s+/g, ' '); if (t.trim()) out.push({ t: 'p', s: t }); return; }
+    if (n.nodeType !== 1) return;
+    const tag = n.tagName;
+    if (/^(SCRIPT|STYLE|META|LINK|TITLE|HEAD)$/.test(tag)) return;
+    const hasBlocks = [...n.children].some(c => /^(P|DIV|H[1-6]|UL|OL|LI|BLOCKQUOTE|TABLE|SECTION|ARTICLE|PRE)$/.test(c.tagName));
+    if (/^H[1-6]$/.test(tag)) { out.push({ t: 'h', lvl: Math.min(+tag[1], 3), s: inline(n).replace(/\*\*/g, '') }); return; }
+    if (tag === 'UL' || tag === 'OL') { let k = 0; [...n.children].forEach(li => { if (li.tagName === 'LI') block(li, { list: tag, n: ++k, depth: (ctx.depth || 0) + (ctx.list ? 1 : 0) }); }); return; }
+    if (tag === 'LI') {
+      const sub = [...n.childNodes].filter(c => c.nodeType === 1 && /^(UL|OL)$/.test(c.tagName));
+      const text = [...n.childNodes].filter(c => !sub.includes(c)).map(inline).join('');
+      out.push({ t: 'li', s: text, mark: ctx.list === 'OL' ? `${ctx.n}.` : '-', depth: ctx.depth || 0 });
+      sub.forEach(s => block(s, { list: s.tagName, depth: (ctx.depth || 0) }));
+      return;
+    }
+    if (tag === 'BLOCKQUOTE') { out.push({ t: 'q', s: inline(n) }); return; }
+    if (tag === 'TR') { out.push({ t: 'p', s: [...n.children].map(inline).map(x => x.trim()).join(' | ') }); return; }
+    if (hasBlocks || /^(BODY|HTML|SECTION|ARTICLE|MAIN|TABLE|TBODY|THEAD)$/.test(tag)) { [...n.childNodes].forEach(c => block(c, ctx)); return; }
+    out.push({ t: 'p', s: inline(n) });
+  };
+  block(doc.body);
+  let md = '', prev = null;
+  for (const b of out) {
+    const s = b.s.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
+    if (!s) continue;
+    if (b.t === 'li') { md += (prev === 'li' ? '\n' : (md ? '\n\n' : '')) + '  '.repeat(b.depth) + b.mark + ' ' + s; }
+    else if (b.t === 'h') md += (md ? '\n\n' : '') + '#'.repeat(b.lvl === 1 ? 2 : b.lvl) + ' ' + s;
+    else if (b.t === 'q') md += (md ? '\n\n' : '') + '> ' + s;
+    else md += (md ? '\n\n' : '') + s;
+    prev = b.t;
+  }
+  return md.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+function mdToHtml(md) {
+  const inl = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, '$1<em>$2</em>');
+  const lines = String(md || '').replace(/\r/g, '').split('\n');
+  let html = '', para = [], list = null;
+  const flushP = () => { if (para.length) { html += `<p>${para.map(inl).join('<br>')}</p>`; para = []; } };
+  const closeL = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { flushP(); closeL(); continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushP(); closeL(); const l = Math.min(m[1].length + 2, 6); html += `<h${l}>${inl(m[2])}</h${l}>`; continue; }
+    if ((m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/))) {
+      flushP(); const t = /\d/.test(m[1]) ? 'ol' : 'ul';
+      if (list !== t) { closeL(); html += `<${t}>`; list = t; }
+      html += `<li${/^\s{2,}/.test(line) ? ' class="sub"' : ''}>${inl(m[2])}</li>`; continue;
+    }
+    if ((m = line.match(/^>\s?(.*)$/))) { flushP(); closeL(); html += `<blockquote>${inl(m[1])}</blockquote>`; continue; }
+    closeL(); para.push(line);
+  }
+  flushP(); closeL();
+  return html;
+}
+// Pegado inteligente en cualquier área de texto del cuaderno
+document.addEventListener('paste', e => {
+  const ta = e.target;
+  if (!ta || !ta.classList || !ta.classList.contains('nbta')) return;
+  const html = e.clipboardData && e.clipboardData.getData('text/html');
+  if (!html) return; // texto plano: pegado normal
+  const md = htmlToMd(html);
+  if (!md) return;
+  e.preventDefault();
+  ta.setRangeText(md, ta.selectionStart, ta.selectionEnd, 'end');
+  ta.dispatchEvent(new Event('input'));
+}, true);
