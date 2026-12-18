@@ -202,7 +202,7 @@ async function openLibrary(refresh = false) {
   const cached = await db.get('meta', 'list');
   if (cached && !refresh) { BOOKS = cached.books; LIBMETA = cached.meta || {}; render(); }
   $('#status').textContent = 'Actualizando…';
-  const [list, meta] = await Promise.allSettled([gh.listEpubs(), gh.getJSON(LIBRARY_FILE), store.pull()]);
+  const [list, meta] = await Promise.allSettled([gh.listEpubs(), gh.getJSON(LIBRARY_FILE), store.pull(), typeof nb !== 'undefined' && nb.pull()]);
   if (list.status === 'fulfilled') {
     BOOKS = list.value;
     if (meta.status === 'fulfilled' && meta.value.data) LIBMETA = meta.value.data.books || meta.value.data;
@@ -642,7 +642,7 @@ function applyReaderStyle() {
 }
 
 function closeBook() {
-  hideHlBar(); closePanel(); stopTicking(); releaseWake(); store.push();
+  hideHlBar(); closePanel(); stopTicking(); releaseWake(); store.push(); if (typeof nb !== 'undefined') nb.push();
   if (book) book.destroy();
   book = rendition = current = null; lastSearch = { path: null, q: '', results: [] };
   $('#viewer').querySelectorAll('.epub-container').forEach(n => n.remove());
@@ -855,7 +855,7 @@ async function wiktionary(word) {
 }
 
 /* ---------- Paneles ---------- */
-function openPanel(html) { $('#panelbox').innerHTML = html; $('#panel').classList.remove('hidden'); }
+function openPanel(html) { $('#panelbox').classList.remove('wide'); $('#panelbox').innerHTML = html; $('#panel').classList.remove('hidden'); }
 function closePanel() { $('#panel').classList.add('hidden'); }
 $('#panel').onclick = e => { if (e.target.id === 'panel') closePanel(); };
 

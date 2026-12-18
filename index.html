@@ -112,6 +112,10 @@ if (!window.Promise || !window.fetch) { location.replace('kindle.html' + locatio
   .def { padding:8px 0; border-bottom:1px solid var(--line); font-size:.92rem; line-height:1.45; }
   .def b { color:var(--accent); margin-right:6px; }
   .upl { padding:8px 0; border-bottom:1px solid var(--line); font-size:.9rem; display:flex; justify-content:space-between; gap:8px; }
+  #panelbox.wide { width:min(760px,100%); }
+  .nbta { min-height:45vh; resize:vertical; line-height:1.5; font-size:1rem; margin-top:8px; font-family:inherit; }
+  .nbread h4 { margin:18px 0 6px; color:var(--accent); }
+  .nbread p { margin:0; line-height:1.55; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg);
     color:var(--bg); padding:8px 14px; border-radius:20px; font-size:.85rem; z-index:50; }
 </style>
@@ -145,6 +149,7 @@ if (!window.Promise || !window.fetch) { location.replace('kindle.html' + locatio
   <header>
     <h1>📚 Mi Biblioteca</h1>
     <a href="comics.html"><button class="icon" title="Cómics">🦸</button></a>
+    <button class="icon" id="btnNotebook" title="Mis apuntes">📓</button>
     <button class="icon" id="btnStats" title="Estadísticas">📊</button>
     <button class="icon" id="btnTheme" title="Tema">🌓</button>
     <button class="icon" id="btnUpload" title="Subir libros">＋</button>
@@ -182,6 +187,7 @@ if (!window.Promise || !window.fetch) { location.replace('kindle.html' + locatio
     <button class="icon" id="rBack" title="Volver">←</button>
     <div id="rtitle"></div>
     <button class="icon" id="rBookmark" title="Marcador">🔖</button>
+    <button class="icon" id="rNotebook" title="Cuaderno de resúmenes">✏️</button>
     <button class="icon" id="rNotes" title="Marcadores y subrayados">📑</button>
     <button class="icon" id="rSearch" title="Buscar en el libro">🔍</button>
     <button class="icon" id="rToc" title="Índice">☰</button>
@@ -202,5 +208,6 @@ if (!window.Promise || !window.fetch) { location.replace('kindle.html' + locatio
 
 <script src="kpair.js"></script>
 <script src="app.js"></script>
+<script src="notebook.js"></script>
 </body>
 </html>

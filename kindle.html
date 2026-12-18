@@ -82,8 +82,14 @@
 
 <!-- ÍNDICE -->
 <div id="vToc" class="hide">
-  <div class="bar"><div class="t">Índice</div><button onclick="scrollBox('tocList',-1)">▲</button><button onclick="scrollBox('tocList',1)">▼</button><button onclick="hideToc()">Cerrar</button></div>
+  <div class="bar"><div class="t">Índice</div><button onclick="showNotes()">Resúmenes</button><button onclick="scrollBox('tocList',-1)">▲</button><button onclick="scrollBox('tocList',1)">▼</button><button onclick="hideToc()">Cerrar</button></div>
   <div id="tocList" class="scroll toc"></div>
+</div>
+
+<!-- RESÚMENES (solo lectura) -->
+<div id="vNotes" class="hide">
+  <div class="bar"><div class="t">Mis resúmenes</div><button onclick="scrollBox('notesList',-1)">▲</button><button onclick="scrollBox('notesList',1)">▼</button><button onclick="hideToc()">Cerrar</button></div>
+  <div id="notesList" class="scroll"></div>
 </div>
 
 <script src="kpair.js"></script>
@@ -116,7 +122,7 @@ function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').repla
 function nws(s) { return String(s).replace(/\s+/g, '').length; }
 function show(id) {
   if ($('mask')) $('mask').style.height = '0px';
-  var v = ['vSetup', 'vLib', 'vMenu', 'vRead', 'vToc'];
+  var v = ['vSetup', 'vLib', 'vMenu', 'vRead', 'vToc', 'vNotes'];
   for (var i = 0; i < v.length; i++) $(v[i]).className = (v[i] === id ? '' : 'hide') + (v[i] === 'vSetup' ? ' scroll' : '');
   sizeScrolls();
 }
@@ -436,6 +442,24 @@ function showToc() {
   if (curToc > 0) { var el = $('toc' + curToc); if (el) list.scrollTop = Math.max(0, el.offsetTop - list.offsetTop - 60); }
 }
 function hideToc() { show('vRead'); }
+/* Resúmenes escritos en la web (notes.json): aquí solo se leen */
+function showNotes() {
+  if (!B) return;
+  show('vNotes'); $('notesList').innerHTML = '<p class="msg">Cargando…</p>';
+  rawFile('notes.json', function (st, txt) {
+    var all = {}; try { if (st === 200) all = JSON.parse(txt); } catch (e) {}
+    var b = all[B.path] || {}, chs = [], k, h = '';
+    for (k in (b.chapters || {})) if (b.chapters.hasOwnProperty(k) && String(b.chapters[k].text || '').replace(/\s+/g, '')) chs.push(b.chapters[k]);
+    chs.sort(function (x, y) { return (x.o || 0) - (y.o || 0); });
+    for (var j = 0; j < chs.length; j++)
+      h += '<div style="padding:10px 0;border-bottom:1px solid #000"><b style="font-size:21px">' + esc(chs[j].t) + '</b><p class="msg" style="margin:6px 0 0">' +
+        esc(chs[j].text).replace(/\n/g, '<br>') + '</p></div>';
+    if (b.final && String(b.final.text || '').replace(/\s+/g, ''))
+      h += '<div style="padding:10px 0"><b style="font-size:21px">Resumen completo</b><p class="msg" style="margin:6px 0 0">' + esc(b.final.text).replace(/\n/g, '<br>') + '</p></div>';
+    $('notesList').innerHTML = h || '<p class="msg">' + (st === 200 || st === 404 ? 'Aún no hay resúmenes de este libro. Se escriben desde la web en el móvil o el PC (botón ✏️).' : 'No se pudieron cargar (' + st + ').') + '</p>';
+    $('notesList').scrollTop = 0;
+  });
+}
 function tocGo(i) { show('vRead'); goChapter(i, 0); }
 
 /* Toques: tercio izquierdo = atrás, resto = adelante */
